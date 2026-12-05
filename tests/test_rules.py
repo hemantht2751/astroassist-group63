@@ -68,5 +68,6 @@ def test_initialization_is_idempotent(app):
     with restarted.app_context(), get_db_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM telescopes").fetchone()[0] == 10
         assert connection.execute("SELECT COUNT(*) FROM maintenance_windows").fetchone()[0] == 1
-        assert connection.execute("SELECT COUNT(*) FROM astronomical_objects").fetchone()[0] == 4
-        assert connection.execute("SELECT COUNT(*) FROM visibility_windows").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM astronomical_objects").fetchone()[0] == 5
+        assert connection.execute("SELECT COUNT(*) FROM target_aliases").fetchone()[0] == 4
+        assert connection.execute("SELECT COUNT(*) FROM visibility_windows").fetchone()[0] == 5

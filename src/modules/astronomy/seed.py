@@ -10,12 +10,21 @@ def seed_astronomy():
         ("moon", "Moon", "Moon", "Earth's natural satellite."),
         ("orion-nebula", "Orion Nebula", "Nebulae", "A star-forming nebula in Orion."),
         ("saturn", "Saturn", "Planets", "A gas giant known for its prominent rings."),
+        ("crab-pulsar", "Crab Pulsar", "Pulsars", "A pulsar in the Crab Nebula used in the radio demo."),
+    ]
+    aliases = [
+        ("Luna", "moon"),
+        ("M42", "orion-nebula"),
+        ("Messier 42", "orion-nebula"),
+        ("PSR B0531+21", "crab-pulsar"),
     ]
     next_day = DEMO_DATE + timedelta(days=1)
     windows = [
-        ("jupiter", time(20), DEMO_DATE, time(23)),
-        ("moon", time(23, 30), next_day, time(1, 30)),
-        ("orion-nebula", time(19), DEMO_DATE, time(21, 30)),
+        ("jupiter", DEMO_DATE, time(20), DEMO_DATE, time(23)),
+        ("moon", DEMO_DATE, time(23, 30), next_day, time(1, 30)),
+        ("orion-nebula", DEMO_DATE, time(19), DEMO_DATE, time(21, 30)),
+        ("crab-pulsar", next_day, time(18, 30), next_day, time(19, 30)),
+        ("crab-pulsar", next_day, time(20), next_day, time(22)),
     ]
     with get_db_connection() as db:
         db.executemany(
@@ -27,10 +36,10 @@ def seed_astronomy():
         )
         db.executemany(
             "INSERT OR IGNORE INTO target_aliases (alias, target_id) VALUES (?, ?)",
-            [("Luna", "moon"), ("M42", "orion-nebula"), ("Messier 42", "orion-nebula")],
+            aliases,
         )
-        for target, start, end_day, end in windows:
-            interval = Interval(local_datetime(DEMO_DATE, start), local_datetime(end_day, end))
+        for target, start_day, start, end_day, end in windows:
+            interval = Interval(local_datetime(start_day, start), local_datetime(end_day, end))
             db.execute(
                 """
                 INSERT OR IGNORE INTO visibility_windows (target_id, start_utc, end_utc)

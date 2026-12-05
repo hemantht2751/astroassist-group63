@@ -28,8 +28,10 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | “Can I observe Moon tonight at 11:45 PM for one hour?” | Validates the full interval from 5 Dec 23:45 to 6 Dec 00:45 IST. |
 | “Can I observe Jupiter on 05/12 at 9 PM for one hour?” → “December 5” | Requests an unambiguous date, then uses the time and duration already supplied. |
 | “What is M42?” or “What targets are visible tonight?” | Resolves the Orion Nebula alias or lists the visible demo targets. |
+| “What is PSR B0531+21?” → “Which telescopes can observe Crab Pulsar?” | Resolves the Crab Pulsar alias and shows radio telescopes T02 and T08. |
+| “Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?” → “When can I see it?” | Rejects a request that crosses the gap in the 6 December visibility windows and suggests 20:00–21:30 IST. |
 
-Use “reset” to clear context. The browser starts a new conversation on page reload. Server memory lasts for one app process. Flask binds conversation IDs to a signed synthetic user cookie. Booking and reservation changes are pending the M3 and M4 integration.
+Use **New chat** to clear the visible conversation and start a fresh session. Use **Copy transcript** to save the conversation text. The browser starts a new conversation on page reload. Server memory lasts for one app process. Flask binds conversation IDs to a signed synthetic user cookie. Booking and reservation changes are pending the M3 and M4 integration.
 
 ## Architecture and integration
 

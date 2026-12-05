@@ -61,6 +61,37 @@ def test_target_lookup_visible_search_and_no_windows(chat):
     assert chat("When can I see Saturn tonight for one hour?")["error_code"] == "TARGET_NOT_VISIBLE"
 
 
+def test_radio_target_alias_and_compatible_telescopes(chat):
+    lookup = chat("What is PSR B0531+21?")
+    assert lookup["status"] == "COMPLETED"
+    assert lookup["data"]["target"]["id"] == "crab-pulsar"
+    result = chat("Which telescopes can observe Crab Pulsar?")
+    assert result["status"] == "COMPLETED"
+    assert [item["code"] for item in result["data"]["telescopes"]] == ["T02", "T08"]
+
+
+def test_radio_visibility_starts_on_second_demo_night(chat):
+    tonight = chat("Can I see Crab Pulsar tonight at 9 PM for one hour?")
+    assert tonight["error_code"] == "TARGET_NOT_VISIBLE"
+    tomorrow = chat("Can I see Crab Pulsar tomorrow at 9 PM for one hour?")
+    assert tomorrow["status"] == "COMPLETED"
+    assert tomorrow["data"]["observation"] == {
+        "start": "2026-12-06T21:00:00+05:30",
+        "end": "2026-12-06T22:00:00+05:30",
+    }
+
+
+def test_radio_visibility_gap_offers_a_continuous_alternative(chat):
+    rejected = chat("Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?")
+    assert rejected["error_code"] == "TARGET_NOT_VISIBLE"
+    alternative = chat("When can I see it?")
+    assert alternative["status"] == "COMPLETED"
+    assert alternative["data"]["target"]["id"] == "crab-pulsar"
+    assert alternative["data"]["suggested_slots"] == [
+        {"start": "2026-12-06T20:00:00+05:30", "end": "2026-12-06T21:30:00+05:30"}
+    ]
+
+
 def test_cross_midnight_and_explicit_target_changes(chat):
     result = chat("Can I observe Luna tonight at 11:45 PM for an hour?")
     assert result["status"] == "COMPLETED"
