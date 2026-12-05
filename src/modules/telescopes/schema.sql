@@ -48,3 +48,10 @@ ON telescopes(location);
 
 CREATE INDEX IF NOT EXISTS idx_telescope_availability
 ON telescopes(availability_status);
+
+CREATE TABLE IF NOT EXISTS maintenance_windows (
+    telescope_id INTEGER NOT NULL REFERENCES telescopes(id),
+    start_utc TEXT NOT NULL,
+    end_utc TEXT NOT NULL CHECK (start_utc < end_utc),
+    PRIMARY KEY (telescope_id, start_utc, end_utc)
+);

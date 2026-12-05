@@ -1,36 +1,30 @@
+from dataclasses import dataclass, field
+from threading import Lock
+from uuid import uuid4
+
+
+@dataclass
+class Conversation:
+    user_id: str
+    context: dict = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+
+
 class ConversationMemory:
-    """
-    Maintain conversational context for individual sessions.
-
-    This initial implementation uses in-memory storage.
-    Context is cleared when the application restarts.
-    """
-
     def __init__(self):
         self.sessions = {}
+        self.lock = Lock()
 
-    def get_context(self, session_id):
-        """
-        Retrieve the context associated with a session.
-        """
+    def create(self, user_id):
+        session_id = uuid4().hex
+        conversation = Conversation(user_id)
+        with self.lock:
+            self.sessions[session_id] = conversation
+        return session_id, conversation
 
-        return self.sessions.get(session_id, {})
-
-    def update_context(self, session_id, new_context):
-        """
-        Add or update information in a conversation.
-        """
-
-        if session_id not in self.sessions:
-            self.sessions[session_id] = {}
-
-        self.sessions[session_id].update(new_context)
-
-        return self.sessions[session_id]
-
-    def clear_context(self, session_id):
-        """
-        Clear the context of a particular session.
-        """
-
-        self.sessions.pop(session_id, None)
+    def for_user(self, session_id, user_id):
+        with self.lock:
+            conversation = self.sessions.get(session_id)
+        if conversation and conversation.user_id == user_id:
+            return conversation
+        return None

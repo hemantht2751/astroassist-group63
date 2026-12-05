@@ -1,79 +1,46 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>AstroAssist | Astronomy Assistant</title>
-
+    <title>AstroAssist | Observation Assistant</title>
     <link rel="stylesheet" href="/static/css/style.css">
+    <script src="/static/js/app.js" defer></script>
 </head>
-
 <body>
-
     <header class="header">
         <div class="brand">
-            <span class="brand-icon">✦</span>
+            <span class="brand-icon" aria-hidden="true">✦</span>
             <h1>AstroAssist</h1>
         </div>
-
-        <span class="status">
-            <span class="status-dot"></span>
-            System Initializing
+        <span class="status" role="status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="backend-status">Connecting</span>
         </span>
     </header>
 
     <main class="main-container">
-
-        <section class="welcome-section">
-
-            <div class="welcome-icon">🔭</div>
-
-            <h2>Welcome to AstroAssist</h2>
-
-            <p>
-                Your intelligent astronomy observation assistant.
-                Discover telescopes, explore astronomical targets,
-                and organize observation sessions.
-            </p>
-
-            <div class="feature-container">
-
-                <div class="feature-card">
-                    <span>🔭</span>
-                    <h3>Telescope Management</h3>
-                    <p>Discover and explore available telescopes.</p>
-                </div>
-
-                <div class="feature-card">
-                    <span>🌌</span>
-                    <h3>Astronomy Guidance</h3>
-                    <p>Explore celestial objects and observation details.</p>
-                </div>
-
-                <div class="feature-card">
-                    <span>📅</span>
-                    <h3>Observation Booking</h3>
-                    <p>Plan and manage observation sessions.</p>
-                </div>
-
+        <section class="chat-section" aria-labelledby="chat-heading">
+            <h2 id="chat-heading">Plan an observation</h2>
+            <p class="demo-note">Synthetic telescope and visibility data. The demo clock is 5 Dec 2026 at 18:00 IST.</p>
+            <div class="chat-examples" aria-label="Example prompts">
+                <button type="button" data-prompt="Show operational optical telescopes">Explore telescopes</button>
+                <button type="button" data-prompt="Can I see Jupiter tonight at 11 PM for one hour?">Check Jupiter’s visibility</button>
             </div>
 
-            <div class="initialization-message">
-                AstroAssist backend foundation is under development.
-                Conversational features will be enabled in the next milestone.
-            </div>
+            <div id="chat-log" class="chat-log" role="log" aria-label="Conversation"></div>
 
+            <form id="chat-form">
+                <label for="chat-message">Message</label>
+                <div class="chat-input">
+                    <input id="chat-message" name="message" type="text" maxlength="1000" required
+                           autocomplete="off" placeholder="Ask about a telescope or target">
+                    <button id="chat-send" type="submit">Send</button>
+                </div>
+            </form>
         </section>
-
     </main>
 
-    <footer>
-        AstroAssist | Group 63 | Conversational AI Project
-    </footer>
-
-    <script src="/static/js/app.js"></script>
-
+    <footer>AstroAssist | Group 63</footer>
 </body>
 </html>
