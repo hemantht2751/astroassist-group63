@@ -1,5 +1,6 @@
 import re
 import sqlite3
+from dataclasses import replace
 from uuid import uuid4
 
 from flask import request, session
@@ -7,10 +8,11 @@ from flask import request, session
 from src.core.contracts import ChatRequest, ChatResult
 from src.core.database import get_db_connection
 from src.core.entities import normalize_text, parse_slot
+from src.core.llm import FILTER_FIELDS
 from src.core.memory import ConversationMemory
 from src.core.time_slots import now_local
 from src.modules.astronomy import handler as astronomy
-from src.modules.astronomy.service import find_targets
+from src.modules.astronomy.service import find_targets, resolve_target
 from src.modules.telescopes import handler as telescopes
 from src.modules.telescopes.service import catalog
 
@@ -21,6 +23,8 @@ UNKNOWN_TARGET = re.compile(
     r"\bis (?:the )?(\w+)(?: \w+){0,5} visible\b"
 )
 TARGET_REFERENCES = {"it", "that", "this", "target", "something", "anything", "at", "for", "tonight", "tomorrow", "today"}
+RESET_MESSAGES = {"reset", "start over", "new chat"}
+UNKNOWN_TARGET_MESSAGE = "Which demo target? Try Jupiter, Moon, Orion Nebula (M42), or Saturn."
 
 
 def detect_intent(text, entities, issues, context, target_ids, telescope_ids):
@@ -49,7 +53,7 @@ def detect_intent(text, entities, issues, context, target_ids, telescope_ids):
     if re.search(r"\b(?:observe|visible|visibility|see|watch)\b", text):
         return "astronomy", "CHECK_VISIBILITY"
     if prior_module == "telescopes" and (has_slot or re.search(r"\b(?:with|use|available|compatible)\b", text)):
-        if has_slot and previous == "LIST_TELESCOPES" and context.get("awaiting_input"):
+        if has_slot and previous == "LIST_TELESCOPES":
             return "telescopes", previous
         return "telescopes", "CHECK_EQUIPMENT"
     if target_ids or (prior_module == "astronomy" and has_slot):
@@ -70,23 +74,78 @@ def advances_slot(previous, intent):
     return previous == intent or {previous, intent} <= slot_intents
 
 
-def dispatch(connection, text, context, session_id, user_id):
-    if text.strip(" .!?") in {"reset", "start over", "new chat"}:
+def dispatch(connection, text, context, session_id, user_id, now):
+    if text.strip(" .!?") in RESET_MESSAGES:
         context.clear()
         return ChatResult("system", "COMPLETED", "Conversation reset. What would you like to explore?")
 
-    now = now_local()
     entities, issues = parse_slot(text, now.date())
     target_ids = find_targets(connection, text)
     instruments = catalog(connection)
     telescope_ids = telescopes.match_telescopes(text, instruments)
     module, intent = detect_intent(text, entities, issues, context, target_ids, telescope_ids)
 
+    match_entities(text, intent, target_ids, telescope_ids, entities, issues)
+    turn = ChatRequest(session_id, user_id, intent, text, entities, issues)
+    return handle_turn(connection, turn, context, now, instruments, module)
+
+
+def match_entities(text, intent, target_ids, telescope_ids, entities, issues, *, infer_unknown_target=True):
+    if len(target_ids) == 1:
+        entities["target"] = target_ids[0]
+    elif target_ids:
+        issues["target"] = "Which one of those targets would you like to check?"
+    elif infer_unknown_target and intent != "LIST_VISIBLE_TARGETS":
+        named_target = UNKNOWN_TARGET.search(text)
+        if named_target:
+            word = next(word for word in named_target.groups() if word)
+            if word not in TARGET_REFERENCES:
+                issues["target"] = UNKNOWN_TARGET_MESSAGE
+    if len(telescope_ids) == 1:
+        entities["telescope_id"] = telescope_ids[0]
+    elif telescope_ids:
+        issues["telescope_id"] = "Please choose one telescope by its code or name."
+
+
+def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
+    arguments = tool.arguments
+    duration = arguments.get("duration_minutes")
+    slot_text = " ".join((
+        arguments.get("date", ""), arguments.get("time", ""), f"{int(duration)} minutes" if duration else "",
+    ))
+    entities, issues = parse_slot(slot_text, now.date())
+    _, explicit_issues = parse_slot(text, now.date())
+    # Preserve unresolved field errors and ask about ambiguous written dates.
+    issues.update({field: issue for field, issue in explicit_issues.items() if field == "date" or field not in entities})
+    if "target" in arguments:
+        target_id = resolve_target(connection, arguments["target"])
+        target_ids = [target_id] if target_id else []
+        if target_id is None:
+            issues["target"] = UNKNOWN_TARGET_MESSAGE
+    else:
+        target_ids = find_targets(connection, text)
+
+    instruments = catalog(connection) if tool.module == "telescopes" else []
+    if "telescope" in arguments:
+        telescope_ids = telescopes.match_telescopes(normalize_text(arguments["telescope"]), instruments)
+        if not telescope_ids:
+            issues["telescope_id"] = "Which telescope? Give its code or name, such as T03."
+    else:
+        telescope_ids = telescopes.match_telescopes(text, instruments) if instruments else []
+    if tool.module == "telescopes":
+        entities["filters"] = {field: arguments[field] for field in FILTER_FIELDS if field in arguments}
+    match_entities(text, tool.intent, target_ids, telescope_ids, entities, issues,
+                   infer_unknown_target="target" not in arguments)
+    turn = ChatRequest(session_id, user_id, tool.intent, text, entities, issues)
+    return handle_turn(connection, turn, context, now, instruments, tool.module,
+                       new_search=arguments.get("new_search"))
+
+
+def handle_turn(connection, turn, context, now, instruments, module, *, new_search=None):
+    intent = turn.intent
     if intent == "BOOKING":
-        context.pop("slot", None)
-        context.pop("intent", None)
-        context.pop("module", None)
-        context.pop("awaiting_input", None)
+        for field in ("slot", "intent", "module", "awaiting_input"):
+            context.pop(field, None)
         return ChatResult("system", "REJECTED", "Booking and reservation actions are pending integration.",
                           error_code="FEATURE_UNAVAILABLE")
     if intent == "HELP":
@@ -94,28 +153,13 @@ def dispatch(connection, text, context, session_id, user_id):
             "system", "NEEDS_INPUT",
             "Try “Show operational optical telescopes” or “Can I see Jupiter tonight at 9 PM for one hour?”",
         )
-    if len(target_ids) == 1:
-        entities["target"] = target_ids[0]
-    elif target_ids:
-        issues["target"] = "Which one of those targets would you like to check?"
-    elif intent != "LIST_VISIBLE_TARGETS":
-        named_target = UNKNOWN_TARGET.search(text)
-        if named_target:
-            word = next(word for word in named_target.groups() if word)
-            if word not in TARGET_REFERENCES:
-                issues["target"] = "Which demo target? Try Jupiter, Moon, Orion Nebula (M42), or Saturn."
-    if len(telescope_ids) == 1:
-        entities["telescope_id"] = telescope_ids[0]
-    elif telescope_ids:
-        issues["telescope_id"] = "Please choose one telescope by its code or name."
-
-    new_list = (intent == "LIST_TELESCOPES" and TELESCOPE_LIST.search(text)) or (
-        intent == "LIST_VISIBLE_TARGETS" and TARGET_LIST.search(text)
-    )
-    if context.get("module") != module or not advances_slot(context.get("intent"), intent) or new_list:
+    if new_search is None:
+        new_search = (intent == "LIST_TELESCOPES" and TELESCOPE_LIST.search(turn.message)) or (
+            intent == "LIST_VISIBLE_TARGETS" and TARGET_LIST.search(turn.message)
+        )
+    if context.get("module") != module or not advances_slot(context.get("intent"), intent) or new_search:
         context["slot"] = {}
     context.update(module=module, intent=intent)
-    turn = ChatRequest(session_id, user_id, intent, text, entities, issues)
     if module == "telescopes":
         result = telescopes.handle(turn, context, connection, now, instruments)
     else:
@@ -124,7 +168,7 @@ def dispatch(connection, text, context, session_id, user_id):
     return result
 
 
-def register_routes(app):
+def register_routes(app, gemini=None):
     memory = ConversationMemory()
 
     def reject(message, error_code, http_status, session_id=None):
@@ -158,10 +202,23 @@ def register_routes(app):
         try:
             with conversation.lock:
                 context = {**conversation.context, "slot": conversation.context.get("slot", {}).copy()}
+                text = normalize_text(message)
+                now = now_local()
+                reset = text.strip(" .!?") in RESET_MESSAGES
+                tool = gemini.route(message.strip(), context, conversation.history, now) if gemini and not reset else None
                 with get_db_connection() as connection:
-                    result = dispatch(connection, normalize_text(message), context, session_id, user_id)
+                    if tool is None:
+                        result = dispatch(connection, text, context, session_id, user_id, now)
+                    else:
+                        result = dispatch_tool(connection, text, context, session_id, user_id, now, tool)
                 conversation.context = context
+                if reset:
+                    conversation.history.clear()
+                else:
+                    conversation.history.append({"user": message.strip(), "assistant": result.message})
+                if tool and result.status == "COMPLETED":
+                    result = replace(result, message=gemini.wording(tool, result))
         except sqlite3.Error:
             app.logger.exception("Chat database error")
             return reject("The demo database is temporarily unavailable.", "DATABASE_UNAVAILABLE", 503, session_id)
-        return result.response(session_id)
+        return result.response(session_id, orchestration="gemini" if tool else "rules")

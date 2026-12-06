@@ -1,0 +1,167 @@
+import io
+import json
+from collections import deque
+from urllib.error import HTTPError
+
+import pytest
+
+from src.app import create_app
+
+
+def response_with(*parts):
+    return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": list(parts)}}]}
+
+
+def tool_call(name, arguments=None):
+    return response_with({
+        "functionCall": {"name": name, "args": arguments or {}, "id": "demo-call"},
+        "thoughtSignature": "example-signature",
+    })
+
+
+@pytest.fixture
+def gemini_chat(tmp_path, monkeypatch, app):
+    responses = deque()
+    requests = []
+
+    def respond(request, timeout):
+        requests.append((request, json.loads(request.data)))
+        response = responses.popleft()
+        if isinstance(response, Exception):
+            raise response
+        return io.BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setattr("src.core.llm.urlopen", respond)
+    configured = create_app({
+        "TESTING": True, "DATABASE": str(tmp_path / "gemini.db"),
+        "CLOCK": app.config["CLOCK"], "GEMINI_API_KEY": "test-key",
+    })
+    return configured.test_client(), responses, requests
+
+
+def test_gemini_tool_reuses_context_and_grounds_the_reply(gemini_chat):
+    client, responses, requests = gemini_chat
+    responses.extend((
+        tool_call("check_visibility", {
+            "target": "PSR B0531+21", "date": "tomorrow", "time": "20:00", "duration_minutes": 90,
+        }),
+        response_with({"text": "The Crab Pulsar fits from 20:00 to 21:30 IST on 6 Dec in the demo."}),
+        tool_call("check_visibility", {"time": "19:00"}),
+    ))
+    assert client.get("/api/health").json["llm"]["status"] == "untested"
+    assert not requests
+    result = client.post("/api/chat", json={
+        "message": "Could I spend an hour and a half looking at PSR B0531+21 tomorrow evening from eight?",
+    }).json
+    assert result["orchestration"] == "gemini"
+    assert result["status"] == "COMPLETED"
+    assert result["data"]["target"]["id"] == "crab-pulsar"
+    assert result["data"]["observation"]["end"] == "2026-12-06T21:30:00+05:30"
+    assert result["message"].startswith("The Crab Pulsar fits")
+    assert requests[0][0].get_header("X-goog-api-key") == "test-key"
+    assert requests[0][1]["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
+    follow_up_request = requests[1][1]
+    assert follow_up_request["contents"][1]["parts"][0]["thoughtSignature"] == "example-signature"
+    tool_result = follow_up_request["contents"][2]["parts"][0]["functionResponse"]
+    assert tool_result["id"] == "demo-call"
+    assert tool_result["response"]["simulated"] is True
+    assert "20:00–21:30" in tool_result["response"]["message"]
+
+    earlier = client.post("/api/chat", json={
+        "message": "Could we move that one hour earlier?", "session_id": result["session_id"],
+    }).json
+    assert earlier["orchestration"] == "gemini"
+    assert earlier["error_code"] == "TARGET_NOT_VISIBLE"
+    assert earlier["data"]["observation"]["end"] == "2026-12-06T20:30:00+05:30"
+    request_context = json.loads(requests[2][1]["contents"][0]["parts"][0]["text"])
+    assert request_context["saved_context"]["target"] == "crab-pulsar"
+    assert len(request_context["recent_turns"]) == 1
+    assert client.get("/api/health").json["llm"]["status"] == "available"
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("failed_response", [
+    HTTPError("https://example.org", 429, "Quota exhausted", {}, None),
+    tool_call("unknown_tool"),
+    tool_call("check_visibility", {"time": "21:00+00:00"}),
+])
+def test_invalid_or_unavailable_gemini_falls_back_to_rules(gemini_chat, failed_response):
+    client, responses, _ = gemini_chat
+    responses.append(failed_response)
+    result = client.post("/api/chat", json={"message": "Can I see Jupiter tonight at 9 PM for one hour?"}).json
+    assert result["orchestration"] == "rules"
+    assert result["data"]["visible"] is True
+    assert client.get("/api/health").json["llm"]["status"] == "unavailable"
+
+
+def test_gemini_telescope_filters_and_wording_failure_keep_authoritative_result(gemini_chat):
+    client, responses, requests = gemini_chat
+    responses.extend((
+        tool_call("list_telescopes", {
+            "telescope_type": "optical", "equipment": ["CCD Camera"],
+            "aperture_mm": 150, "aperture_comparison": "at least", "operational_only": True,
+        }),
+        TimeoutError(),
+    ))
+    result = client.post("/api/chat", json={
+        "message": "Find working optical instruments with CCD imaging and at least a fifteen centimetre aperture.",
+    }).json
+    assert result["orchestration"] == "gemini"
+    assert [item["code"] for item in result["data"]["telescopes"]] == ["T01", "T03", "T05", "T10"]
+    assert result["message"].startswith("Demo catalog matches:")
+    assert client.get("/api/health").json["llm"]["status"] == "unavailable"
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("use_gemini", [True, False])
+def test_timed_telescope_search_keeps_context_when_only_time_changes(gemini_chat, use_gemini):
+    client, responses, _ = gemini_chat
+    responses.extend((
+        tool_call("list_telescopes", {
+            "telescope_type": "optical", "equipment": ["CCD Camera"], "aperture_mm": 150,
+            "aperture_comparison": "at least", "operational_only": True,
+            "date": "tonight", "time": "21:00", "duration_minutes": 60,
+        }),
+        response_with({"text": "Three simulated telescope matches."}),
+        tool_call("list_telescopes", {"time": "22:00"}) if use_gemini else TimeoutError(),
+    ))
+    if use_gemini:
+        responses.append(response_with({"text": "Four simulated telescope matches."}))
+    initial = client.post("/api/chat", json={
+        "message": "Which operational optical telescopes with a CCD Camera and at least 150 mm aperture are available tonight at 9 PM for one hour?",
+    }).json
+    assert [item["code"] for item in initial["data"]["telescopes"]] == ["T01", "T03", "T05"]
+
+    follow_up = client.post("/api/chat", json={
+        "message": "What about at 10 PM?", "session_id": initial["session_id"],
+    }).json
+    assert follow_up["orchestration"] == ("gemini" if use_gemini else "rules")
+    assert follow_up["status"] == "COMPLETED"
+    assert [item["code"] for item in follow_up["data"]["telescopes"]] == ["T01", "T03", "T05", "T10"]
+
+    responses.extend((
+        tool_call("list_telescopes", {"new_search": True}),
+        response_with({"text": "Here is the full simulated telescope catalog."}),
+    ))
+    fresh = client.post("/api/chat", json={
+        "message": "Start over with the full instrument catalog.", "session_id": initial["session_id"],
+    }).json
+    assert fresh["orchestration"] == "gemini"
+    assert len(fresh["data"]["telescopes"]) == 10
+
+
+def test_gemini_booking_stays_unavailable(gemini_chat):
+    client, responses, requests = gemini_chat
+    responses.append(tool_call("booking_unavailable"))
+    result = client.post("/api/chat", json={"message": "Please reserve T03 for Jupiter tonight"}).json
+    assert result["orchestration"] == "gemini"
+    assert result["status"] == "REJECTED"
+    assert result["error_code"] == "FEATURE_UNAVAILABLE"
+    assert len(requests) == 1
+
+
+def test_test_mode_ignores_an_inherited_live_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "inherited-value")
+    client = create_app({"TESTING": True, "DATABASE": str(tmp_path / "offline.db")}).test_client()
+    assert client.get("/api/health").json["llm"]["status"] == "disabled"
+    assert client.post("/api/chat", json={"message": "What is M42?"}).json["orchestration"] == "rules"

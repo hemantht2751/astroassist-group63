@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass, field
 from threading import Lock
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 class Conversation:
     user_id: str
     context: dict = field(default_factory=dict)
+    history: deque = field(default_factory=lambda: deque(maxlen=4))
     lock: Lock = field(default_factory=Lock)
 
 

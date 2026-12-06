@@ -246,6 +246,11 @@ body {
     color: #d9e1f8;
 }
 
+.turn-status-completed {
+    background: #223d37;
+    color: #b9f1d7;
+}
+
 .turn-status-needs_input,
 .turn-status-needs_confirmation {
     background: #3e321e;

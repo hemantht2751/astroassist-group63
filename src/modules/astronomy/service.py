@@ -5,19 +5,29 @@ from sqlite3 import Connection
 
 from src.core.contracts import RuleResult
 from src.core.database import get_db_connection
-from src.core.entities import extract_entities
+from src.core.entities import extract_entities, normalize_text
 from src.core.time_slots import Interval
 
 
-def find_targets(connection, message):
+def target_names(connection):
     rows = connection.execute("""
         SELECT name AS phrase, id FROM astronomical_objects
         UNION ALL
         SELECT alias, target_id FROM target_aliases
     """)
-    identifiers = {row["phrase"]: row["id"] for row in rows}
+    return {row["phrase"]: row["id"] for row in rows}
+
+
+def find_targets(connection, message):
+    identifiers = target_names(connection)
     phrases = extract_entities(message, {"target": identifiers}).get("target", ())
     return sorted({identifiers[phrase] for phrase in phrases})
+
+
+def resolve_target(connection, name):
+    normalized = normalize_text(name)
+    return next((identifier for phrase, identifier in target_names(connection).items()
+                 if normalized in {normalize_text(phrase), identifier}), None)
 
 
 def get_target(connection, target_id):

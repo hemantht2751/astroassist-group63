@@ -18,6 +18,7 @@ APERTURE_COMPARISONS = {
     "under": operator.lt,
     "over": operator.gt,
 }
+EQUIPMENT_PROMPT = "Which equipment do you need? Try CCD Camera, Spectrometer, or Radio Receiver."
 
 
 def match_telescopes(message, telescopes):
@@ -57,7 +58,7 @@ def criteria(message, telescopes, target):
         supported = {"equipment": (*known_equipment, *categories)}
         segments = re.split(r"\s+and\s+|,\s*", clause.group(1))
         if any(not extract_entities(segment, supported) for segment in segments):
-            raise ValueError("Which equipment do you need? Try CCD Camera, Spectrometer, or Radio Receiver.")
+            raise ValueError(EQUIPMENT_PROMPT)
     aperture = None
     if measurement:
         comparison, size = measurement.groups()
@@ -68,6 +69,19 @@ def criteria(message, telescopes, target):
         aperture,
         bool(re.search(r"\b(?:available|operational)\b", message)),
     )
+
+
+def structured_criteria(filters, telescopes, target):
+    equipment = tuple(filters.get("equipment", ()))
+    known_equipment = {name.casefold() for telescope in telescopes for name in telescope["supported_equipment"]}
+    if any(item.strip().casefold() not in known_equipment for item in equipment):
+        raise ValueError(EQUIPMENT_PROMPT)
+    category = target["category"] if target else filters.get("target_category")
+    types = (filters["telescope_type"],) if "telescope_type" in filters else ()
+    aperture = None
+    if "aperture_mm" in filters:
+        aperture = APERTURE_COMPARISONS.get(filters.get("aperture_comparison"), operator.eq), filters["aperture_mm"]
+    return EquipmentRequirements(equipment, category), types, aperture, filters.get("operational_only", False)
 
 
 def handle(request, context, connection, now, telescopes):
@@ -82,8 +96,12 @@ def handle(request, context, connection, now, telescopes):
     if "target" in request.issues:
         return reply("NEEDS_INPUT", request.issues["target"])
     target = get_target(connection, request.entities.get("target"))
+    filters = request.entities.get("filters")
     try:
-        requirements, types, aperture, operational_only = criteria(request.message, telescopes, target)
+        if filters is None:
+            requirements, types, aperture, operational_only = criteria(request.message, telescopes, target)
+        else:
+            requirements, types, aperture, operational_only = structured_criteria(filters, telescopes, target)
     except ValueError as error:
         return reply("NEEDS_INPUT", str(error))
 
@@ -121,7 +139,7 @@ def handle(request, context, connection, now, telescopes):
 
     if intent == "CHECK_EQUIPMENT":
         update_slot(fields, request)
-        if re.search(r"\bavailable\b", request.message):
+        if (filters or {}).get("operational_only") or re.search(r"\bavailable\b", request.message):
             fields.pop("requirements", None)
         if requirements.equipment or requirements.target_category:
             fields["requirements"] = requirements

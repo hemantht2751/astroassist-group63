@@ -27,7 +27,7 @@ class ChatResult:
     data: dict = field(default_factory=dict)
     error_code: str | None = None
 
-    def response(self, session_id=None, http_status=200):
+    def response(self, session_id=None, http_status=200, *, orchestration=None):
         payload = {
             "success": self.status != "REJECTED",
             "module": self.module,
@@ -38,6 +38,8 @@ class ChatResult:
         }
         if self.error_code:
             payload["error_code"] = self.error_code
+        if orchestration:
+            payload["orchestration"] = orchestration
         return jsonify(payload), http_status
 
 

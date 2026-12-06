@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from flask import Flask, jsonify, send_from_directory
 
 from src.core.database import init_database
+from src.core.llm import DEFAULT_GEMINI_MODEL, GeminiClient
 from src.core.router import register_routes
 from src.modules.astronomy import SCHEMA_PATH as ASTRONOMY_SCHEMA
 from src.modules.astronomy.seed import seed_astronomy
@@ -23,6 +24,8 @@ def create_app(test_config=None):
     app.config.from_mapping(
         DATABASE=os.getenv("ASTROASSIST_DATABASE") or str(DATABASE_PATH),
         SECRET_KEY=os.getenv("ASTROASSIST_SECRET_KEY") or token_hex(32),
+        GEMINI_API_KEY=os.getenv("GEMINI_API_KEY", "").strip(),
+        GEMINI_MODEL=os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL,
         OBSERVATORY_TIMEZONE=ZoneInfo("Asia/Kolkata"),
         CLOCK=None,
         MAX_CONTENT_LENGTH=16 * 1024,
@@ -30,6 +33,10 @@ def create_app(test_config=None):
     )
     if test_config is not None:
         app.config.update(test_config)
+    key = app.config["GEMINI_API_KEY"]
+    if app.testing and "GEMINI_API_KEY" not in (test_config or {}):
+        key = ""
+    gemini = GeminiClient(key, app.config["GEMINI_MODEL"], app.logger) if key else None
 
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     with app.app_context():
@@ -45,9 +52,13 @@ def create_app(test_config=None):
 
     @app.get("/api/health")
     def health_check():
-        return jsonify({"success": True, "message": "AstroAssist API is running"}), 200
+        return jsonify({
+            "success": True,
+            "message": "AstroAssist API is running",
+            "llm": gemini.health() if gemini else {"status": "disabled"},
+        }), 200
 
-    register_routes(app)
+    register_routes(app, gemini)
     return app
 
 

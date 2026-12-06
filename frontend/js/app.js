@@ -10,10 +10,12 @@ const feedback = document.querySelector("#chat-feedback");
 const backendStatus = document.querySelector("#backend-status");
 
 const statusLabels = {
+    COMPLETED: "Completed",
     NEEDS_INPUT: "Needs input",
     NEEDS_CONFIRMATION: "Awaiting confirmation",
     REJECTED: "Request rejected",
 };
+const orchestrationLabels = { gemini: "Gemini", rules: "Rules" };
 const timeFormat = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
     hour: "2-digit",
@@ -114,7 +116,7 @@ function replyContent(result) {
     return { message: result.message, cards: [] };
 }
 
-function showTurn(speaker, message, { label, tone, simulated, cards = [], original = message } = {}) {
+function showTurn(speaker, message, { label, tone, simulated, orchestration, cards = [], original = message } = {}) {
     const isUser = speaker === "You";
     const entry = element("article", isUser ? "chat-turn chat-turn-user" : "chat-turn");
     const heading = element("div", "turn-heading");
@@ -125,6 +127,9 @@ function showTurn(speaker, message, { label, tone, simulated, cards = [], origin
     if (simulated) {
         heading.append(element("span", "turn-status turn-status-demo", "Simulated"));
     }
+    if (orchestration) {
+        heading.append(element("span", "turn-status turn-status-demo", orchestration));
+    }
     entry.append(heading, element("p", "turn-message", message));
     if (cards.length) {
         if (cards.length > 1) entry.classList.add("chat-turn-with-results");
@@ -134,7 +139,8 @@ function showTurn(speaker, message, { label, tone, simulated, cards = [], origin
         entry.append(list);
     }
 
-    transcript.push(speaker + (label ? " (" + label + ")" : "") + (simulated ? " [Simulated]" : "") + ": " + original);
+    const labels = [label, simulated ? "Simulated" : null, orchestration].filter(Boolean);
+    transcript.push(speaker + (labels.length ? " [" + labels.join(" · ") + "]" : "") + ": " + original);
     starter.hidden = true;
     log.hidden = false;
     log.append(entry);
@@ -148,6 +154,7 @@ function showReply(result, ok) {
         label: ok ? statusLabels[result.status] : "Request failed",
         tone: ok ? result.status.toLowerCase() : "rejected",
         simulated: result.data?.simulated,
+        orchestration: orchestrationLabels[result.orchestration],
         cards,
         original: result.message,
     });
