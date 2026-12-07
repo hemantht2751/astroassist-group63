@@ -1,40 +1,250 @@
-document.addEventListener("DOMContentLoaded", () => {
+const chat = document.querySelector(".chat-section");
+const form = document.querySelector("#chat-form");
+const input = document.querySelector("#chat-message");
+const send = document.querySelector("#chat-send");
+const newChat = document.querySelector("#new-chat");
+const copyChat = document.querySelector("#copy-chat");
+const starter = document.querySelector("#chat-starter");
+const log = document.querySelector("#chat-log");
+const feedback = document.querySelector("#chat-feedback");
+const backendStatus = document.querySelector("#backend-status");
 
-    console.log("AstroAssist frontend loaded successfully.");
-
-    // Check whether the backend API is available
-    checkBackendHealth();
-
+const statusLabels = {
+    COMPLETED: "Completed",
+    NEEDS_INPUT: "Needs input",
+    NEEDS_CONFIRMATION: "Awaiting confirmation",
+    REJECTED: "Request rejected",
+};
+const orchestrationLabels = { gemini: "Gemini", rules: "Rules" };
+const timeFormat = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+});
+const dayFormat = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
 });
 
+let sessionId;
+const transcript = [];
 
-async function checkBackendHealth() {
+function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
 
-    try {
+function promptButton(label, prompt, accessibleLabel) {
+    const button = element("button", "secondary-button result-action", label);
+    button.type = "button";
+    button.dataset.prompt = prompt;
+    if (accessibleLabel) button.setAttribute("aria-label", accessibleLabel);
+    return button;
+}
 
-        const response = await fetch("/api/health");
+function formatWindow({ start, end }) {
+    const startAt = new Date(start);
+    const endAt = new Date(end);
+    const sameDay = start.slice(0, 10) === end.slice(0, 10);
+    const endDay = sameDay ? "" : dayFormat.format(endAt) + ", ";
+    return dayFormat.format(startAt) + ", " + timeFormat.format(startAt) +
+        " – " + endDay + timeFormat.format(endAt) + " IST";
+}
 
-        const result = await response.json();
+function telescopeCard(telescope, selectable) {
+    const card = element("li", "result-card");
+    const title = element("strong", "result-title");
+    title.append(element("span", "telescope-code", telescope.code), telescope.name);
+    card.append(
+        title,
+        element("p", "result-meta", telescope.aperture_mm + " mm " + telescope.telescope_type),
+        element("p", "result-meta", telescope.supported_equipment.join(" · ")),
+        element("p", "catalog-status", "Catalog status · " + telescope.operational_status + " · " + telescope.availability_status),
+    );
+    if (selectable) {
+        card.append(promptButton("Select " + telescope.code, "Select " + telescope.code));
+    }
+    return card;
+}
 
-        if (response.ok && result.success) {
+function targetCard(target) {
+    const card = element("li", "result-card");
+    card.append(element("strong", "result-title", target.name));
+    for (const window of target.windows) {
+        card.append(element("p", "result-meta", formatWindow(window)));
+    }
+    return card;
+}
 
-            console.log("Backend connection successful.");
+function slotCard(target, slot) {
+    const card = element("li", "result-card");
+    const minutes = (Date.parse(slot.end) - Date.parse(slot.start)) / 60000;
+    const prompt = "Can I observe " + target.name + " on " + slot.start.slice(0, 10) +
+        " at " + slot.start.slice(11, 16) + " for " + minutes + " minutes?";
+    const time = formatWindow(slot);
+    card.append(
+        element("strong", "result-title", time),
+        element("p", "result-meta", minutes + " minutes · " + target.name),
+        promptButton("Check this time", prompt, "Check " + target.name + " on " + time),
+    );
+    return card;
+}
 
-            console.log(result.message);
+function replyContent(result) {
+    const data = result.data || {};
+    if (data.telescopes?.length) {
+        const count = data.telescopes.length;
+        const message = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
+        return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, true)) };
+    }
+    if (data.suggested_slots?.length && data.target) {
+        return {
+            message: "Suggested visibility times for " + data.target.name + ".",
+            cards: data.suggested_slots.map(slot => slotCard(data.target, slot)),
+        };
+    }
+    if (data.targets?.length) {
+        return { message: "Visible targets in the demo.", cards: data.targets.map(targetCard) };
+    }
+    if (data.telescope && data.eligible === undefined) {
+        return { message: "Telescope specifications", cards: [telescopeCard(data.telescope, false)] };
+    }
+    return { message: result.message, cards: [] };
+}
 
-        } else {
-
-            console.error("Backend health check failed.");
-
-        }
-
-    } catch (error) {
-
-        console.error(
-            "Unable to connect to the AstroAssist backend:",
-            error
-        );
-
+function showTurn(speaker, message, { label, tone, simulated, orchestration, cards = [], original = message } = {}) {
+    const isUser = speaker === "You";
+    const entry = element("article", isUser ? "chat-turn chat-turn-user" : "chat-turn");
+    const heading = element("div", "turn-heading");
+    heading.append(element("strong", "", speaker));
+    if (label) {
+        heading.append(element("span", "turn-status turn-status-" + tone, label));
+    }
+    if (simulated) {
+        heading.append(element("span", "turn-status turn-status-demo", "Simulated"));
+    }
+    if (orchestration) {
+        heading.append(element("span", "turn-status turn-status-demo", orchestration));
+    }
+    entry.append(heading, element("p", "turn-message", message));
+    if (cards.length) {
+        if (cards.length > 1) entry.classList.add("chat-turn-with-results");
+        const list = element("ul", "result-grid");
+        list.setAttribute("role", "list");
+        list.append(...cards);
+        entry.append(list);
     }
 
+    const labels = [label, simulated ? "Simulated" : null, orchestration].filter(Boolean);
+    transcript.push(speaker + (labels.length ? " [" + labels.join(" · ") + "]" : "") + ": " + original);
+    starter.hidden = true;
+    log.hidden = false;
+    log.append(entry);
+    log.scrollTop = entry.offsetHeight > log.clientHeight - 24 ? entry.offsetTop - 12 : log.scrollHeight;
+    copyChat.disabled = false;
 }
+
+function showReply(result, ok) {
+    const { message, cards } = replyContent(result);
+    showTurn("AstroAssist", message, {
+        label: ok ? statusLabels[result.status] : "Request failed",
+        tone: ok ? result.status.toLowerCase() : "rejected",
+        simulated: result.data?.simulated,
+        orchestration: orchestrationLabels[result.orchestration],
+        cards,
+        original: result.message,
+    });
+}
+
+async function checkBackendHealth() {
+    try {
+        const response = await fetch("/api/health");
+        if (!response.ok || !(await response.json()).success) {
+            throw new Error("Backend health check failed");
+        }
+        backendStatus.textContent = "Online";
+        backendStatus.dataset.state = "online";
+    } catch {
+        backendStatus.textContent = "Unavailable";
+        backendStatus.dataset.state = "offline";
+    }
+}
+
+async function sendMessage(message) {
+    const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, session_id: sessionId }),
+    });
+    const result = await response.json();
+    if (result.error_code === "SESSION_NOT_FOUND" && sessionId) {
+        sessionId = undefined;
+        showTurn("AstroAssist", "The previous session ended. Starting a new one.");
+        return sendMessage(message);
+    }
+    if (result.session_id) sessionId = result.session_id;
+    showReply(result, response.ok);
+}
+
+async function submitMessage(message) {
+    if (!message || send.disabled) return;
+    showTurn("You", message);
+    input.value = "";
+    send.disabled = true;
+    newChat.disabled = true;
+    feedback.textContent = "Checking…";
+    try {
+        await sendMessage(message);
+    } catch {
+        showTurn("AstroAssist", "The chat request failed. Please try again.", {
+            label: "Connection error",
+            tone: "rejected",
+        });
+        if (!input.value) {
+            input.value = message;
+            input.focus({ preventScroll: true });
+        }
+    } finally {
+        send.disabled = false;
+        newChat.disabled = false;
+        feedback.textContent = "";
+        if (!input.value) input.focus({ preventScroll: true });
+    }
+}
+
+form.addEventListener("submit", event => {
+    event.preventDefault();
+    submitMessage(input.value.trim());
+});
+
+chat.addEventListener("click", event => {
+    const button = event.target.closest("button[data-prompt]");
+    if (button) submitMessage(button.dataset.prompt);
+});
+
+newChat.addEventListener("click", () => {
+    sessionId = undefined;
+    transcript.length = 0;
+    log.replaceChildren();
+    log.hidden = true;
+    starter.hidden = false;
+    input.value = "";
+    copyChat.disabled = true;
+    feedback.textContent = "New chat started.";
+    input.focus();
+});
+
+copyChat.addEventListener("click", async () => {
+    try {
+        await navigator.clipboard.writeText(transcript.join("\n\n"));
+        feedback.textContent = "Transcript copied.";
+    } catch {
+        feedback.textContent = "Couldn’t copy. Select the messages to copy them.";
+    }
+});
+
+checkBackendHealth();

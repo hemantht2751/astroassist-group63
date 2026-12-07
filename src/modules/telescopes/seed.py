@@ -1,4 +1,7 @@
+from datetime import time
+
 from src.core.database import get_db_connection
+from src.core.time_slots import DEMO_DATE, Interval, local_datetime
 
 def seed_telescopes():
     """
@@ -127,4 +130,19 @@ def seed_telescopes():
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             telescopes
+        )
+
+
+def seed_maintenance():
+    interval = Interval(
+        local_datetime(DEMO_DATE, time(20, 30)),
+        local_datetime(DEMO_DATE, time(21, 30)),
+    )
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO maintenance_windows (telescope_id, start_utc, end_utc)
+            SELECT id, ?, ? FROM telescopes WHERE name = ?
+            """,
+            (*interval.sql_bounds(), "Research Telescope X"),
         )

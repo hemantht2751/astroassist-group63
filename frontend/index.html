@@ -1,79 +1,69 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>AstroAssist | Astronomy Assistant</title>
-
+    <title>AstroAssist | Observation Assistant</title>
     <link rel="stylesheet" href="/static/css/style.css">
+    <script src="/static/js/app.js" defer></script>
 </head>
-
 <body>
-
     <header class="header">
-        <div class="brand">
-            <span class="brand-icon">✦</span>
-            <h1>AstroAssist</h1>
+        <div class="header-inner">
+            <div class="brand">
+                <span class="brand-icon" aria-hidden="true">✦</span>
+                <h1>AstroAssist</h1>
+            </div>
+            <span id="backend-status" class="connection-status" role="status">Connecting</span>
         </div>
-
-        <span class="status">
-            <span class="status-dot"></span>
-            System Initializing
-        </span>
     </header>
 
     <main class="main-container">
-
-        <section class="welcome-section">
-
-            <div class="welcome-icon">🔭</div>
-
-            <h2>Welcome to AstroAssist</h2>
-
-            <p>
-                Your intelligent astronomy observation assistant.
-                Discover telescopes, explore astronomical targets,
-                and organize observation sessions.
+        <section class="chat-section" aria-labelledby="chat-heading">
+            <div class="workspace-heading">
+                <h2 id="chat-heading">Plan an observation</h2>
+                <button id="new-chat" class="secondary-button" type="button">
+                    <span aria-hidden="true">+</span> New chat
+                </button>
+            </div>
+            <p class="demo-note">
+                <strong>Simulation</strong>
+                <span>Demo clock · <time datetime="2026-12-05T18:00:00+05:30">5 Dec 2026, 18:00 IST</time></span>
             </p>
 
-            <div class="feature-container">
-
-                <div class="feature-card">
-                    <span>🔭</span>
-                    <h3>Telescope Management</h3>
-                    <p>Discover and explore available telescopes.</p>
+            <div class="chat-panel">
+                <div id="chat-starter" class="chat-starter">
+                    <h3>What would you like to explore?</h3>
+                    <div class="starter-grid">
+                        <button type="button" class="starter-card" data-prompt="Show operational optical telescopes">
+                            <span class="starter-title">Explore telescopes <span aria-hidden="true">↗</span></span>
+                            <span>Find an optical telescope and see what equipment it supports.</span>
+                        </button>
+                        <button type="button" class="starter-card" data-prompt="What targets are visible tonight?">
+                            <span class="starter-title">See what’s visible <span aria-hidden="true">↗</span></span>
+                            <span>Browse tonight’s targets and their local time windows.</span>
+                        </button>
+                    </div>
                 </div>
 
-                <div class="feature-card">
-                    <span>🌌</span>
-                    <h3>Astronomy Guidance</h3>
-                    <p>Explore celestial objects and observation details.</p>
-                </div>
+                <div id="chat-log" class="chat-log" role="log" aria-label="Conversation" tabindex="0" hidden></div>
 
-                <div class="feature-card">
-                    <span>📅</span>
-                    <h3>Observation Booking</h3>
-                    <p>Plan and manage observation sessions.</p>
-                </div>
-
+                <form id="chat-form">
+                    <label for="chat-message">Message</label>
+                    <div class="chat-input">
+                        <input id="chat-message" name="message" type="text" maxlength="1000" required
+                               autocomplete="off" placeholder="Ask about an observation">
+                        <button id="chat-send" class="primary-button" type="submit">Send</button>
+                    </div>
+                    <div class="chat-toolbar">
+                        <span id="chat-feedback" class="chat-feedback" role="status"></span>
+                        <button id="copy-chat" class="secondary-button" type="button" disabled>Copy transcript</button>
+                    </div>
+                </form>
             </div>
-
-            <div class="initialization-message">
-                AstroAssist backend foundation is under development.
-                Conversational features will be enabled in the next milestone.
-            </div>
-
         </section>
-
     </main>
 
-    <footer>
-        AstroAssist | Group 63 | Conversational AI Project
-    </footer>
-
-    <script src="/static/js/app.js"></script>
-
+    <footer>AstroAssist | Group 63</footer>
 </body>
 </html>
