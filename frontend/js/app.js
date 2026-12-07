@@ -16,11 +16,11 @@ const statusLabels = {
     REJECTED: "Request rejected",
 };
 const orchestrationLabels = { gemini: "Gemini", rules: "Rules" };
-const timeFormat = new Intl.DateTimeFormat("en-GB", {
+const timeFormat = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Kolkata",
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
-    hourCycle: "h23",
+    hourCycle: "h12",
 });
 const dayFormat = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
@@ -49,9 +49,10 @@ function promptButton(label, prompt, accessibleLabel) {
 function formatWindow({ start, end }) {
     const startAt = new Date(start);
     const endAt = new Date(end);
-    const sameDay = start.slice(0, 10) === end.slice(0, 10);
-    const endDay = sameDay ? "" : dayFormat.format(endAt) + ", ";
-    return dayFormat.format(startAt) + ", " + timeFormat.format(startAt) +
+    const startDay = dayFormat.format(startAt);
+    const endDayLabel = dayFormat.format(endAt);
+    const endDay = startDay === endDayLabel ? "" : endDayLabel + ", ";
+    return startDay + ", " + timeFormat.format(startAt) +
         " – " + endDay + timeFormat.format(endAt) + " IST";
 }
 
@@ -71,11 +72,17 @@ function telescopeCard(telescope, selectable) {
     return card;
 }
 
-function targetCard(target) {
+function targetCard(target, bookable = false) {
     const card = element("li", "result-card");
     card.append(element("strong", "result-title", target.name));
-    for (const window of target.windows) {
+    if (target.category) {
+        card.append(element("p", "result-meta", target.category));
+    }
+    for (const window of target.windows || []) {
         card.append(element("p", "result-meta", formatWindow(window)));
+    }
+    if (bookable) {
+        card.append(promptButton("Book " + target.name, "Book " + target.name));
     }
     return card;
 }
@@ -98,7 +105,8 @@ function replyContent(result) {
     const data = result.data || {};
     if (data.telescopes?.length) {
         const count = data.telescopes.length;
-        const message = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
+        const defaultMessage = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
+        const message = data.custom_message ? result.message : defaultMessage;
         return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, true)) };
     }
     if (data.suggested_slots?.length && data.target) {
@@ -108,7 +116,8 @@ function replyContent(result) {
         };
     }
     if (data.targets?.length) {
-        return { message: "Visible targets in the demo.", cards: data.targets.map(targetCard) };
+        const message = data.custom_message ? result.message : "Visible targets in the demo.";
+        return { message, cards: data.targets.map(target => targetCard(target, true)) };
     }
     if (data.telescope && data.eligible === undefined) {
         return { message: "Telescope specifications", cards: [telescopeCard(data.telescope, false)] };

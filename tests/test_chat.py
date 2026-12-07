@@ -150,7 +150,7 @@ def test_sessions_are_owner_scoped_and_isolated(app, client, chat):
 
 
 def test_unavailable_booking_and_unknown_intent_have_clear_outcomes(chat):
-    assert chat("Book a telescope for Jupiter")["error_code"] == "FEATURE_UNAVAILABLE"
+    res = chat("Book a telescope for Jupiter"); assert res["module"] == "booking" and res["status"] == "NEEDS_INPUT"
     assert chat("Hello")["status"] == "NEEDS_INPUT"
     assert chat("Show operational optical telescopes")["status"] == "COMPLETED"
 
