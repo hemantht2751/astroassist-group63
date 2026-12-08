@@ -20,12 +20,13 @@ details explicitly stated by the user, using demo_clock for relative dates.
 NEVER invent, guess, or default a missing target, telescope, date, time, duration,
 observer_name, or filter (for example, do not invent "Astronomer" or "User" as
 observer_name). Keep ambiguous dates or times unresolved.
-Use book_observation to create, confirm, or simulate a booking, or when the user
+Use book_observation to prepare or simulate a booking, or when the user
 replies with a missing booking detail (such as their observer name or a time slot)
 while saved_context.booking_slots is active. Any message asking to "book" or "reserve"
 a target or slot (for example, "Book Jupiter" or "Book a slot") MUST call
-book_observation, NEVER check_visibility or lookup_target. Use find_available_slots to
-search open observation windows on a telescope. Use booking_unavailable only to list,
+book_observation, NEVER check_visibility or lookup_target. When a booking draft is active,
+use find_booking_alternatives if asked for a different telescope for the same interval.
+Use find_available_slots to search open observation windows on a telescope. Use booking_unavailable only to list,
 cancel, or reschedule existing reservations. Use help for unrelated requests.
 For follow-ups to a search, use the same list function and set new_search to false.
 Set new_search to true when the user starts a standalone search.
@@ -91,14 +92,20 @@ TOOLS = {
     "book_observation": (
         "booking",
         "BOOKING",
-        "Create, continue, confirm, or simulate an observation booking for a target, telescope, time slot, and observer.",
+        "Prepare or continue an observation draft, or simulate its checks without saving.",
         (*SLOT_FIELDS, "target", "telescope", "observer_name", "dry_run"),
+    ),
+    "find_booking_alternatives": (
+        "booking",
+        "BOOKING_ALTERNATIVES",
+        "Find another bookable telescope for the active draft's existing target and exact time slot.",
+        (),
     ),
     "find_available_slots": (
         "booking",
         "FIND_SLOTS",
         "Find open observation slots on a telescope for a date and duration.",
-        ("date", "duration_minutes", "telescope"),
+        ("date", "duration_minutes", "telescope", "target"),
     ),
     "booking_unavailable": (
         "system",

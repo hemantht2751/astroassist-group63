@@ -150,10 +150,51 @@ def test_timed_telescope_search_keeps_context_when_only_time_changes(gemini_chat
     assert len(fresh["data"]["telescopes"]) == 10
 
 
-def test_gemini_booking_stays_unavailable(gemini_chat):
+def test_gemini_starts_booking_draft(gemini_chat):
+    client, responses, requests = gemini_chat
+    responses.append(tool_call("book_observation", {"target": "Jupiter", "telescope": "T03", "date": "tonight"}))
+    result = client.post("/api/chat", json={"message": "Please reserve T03 for Jupiter tonight"}).json
+    assert result["orchestration"] == "gemini"
+    assert result["module"] == "booking"
+    assert result["status"] == "NEEDS_INPUT"
+    assert "What time" in result["message"]
+    assert len(requests) == 1
+
+
+def test_gemini_booking_conflict_stays_in_booking_context(gemini_chat):
+    client, responses, requests = gemini_chat
+    responses.extend((
+        tool_call("book_observation", {
+            "target": "Orion Nebula", "telescope": "T05", "date": "tonight", "time": "20:30",
+            "duration_minutes": 60, "observer_name": "Demo Observer",
+        }),
+        # Even if the model selects the general catalog, the active booking controls the search.
+        tool_call("list_telescopes", {"target": "Orion Nebula"}),
+        tool_call("get_telescope_specs", {"telescope": "T01"}),
+    ))
+    conflict = client.post("/api/chat", json={
+        "message": "Book Orion Nebula on T05 tonight at 8:30 PM for one hour under Demo Observer",
+    }).json
+    assert conflict["error_code"] == "SLOT_CONFLICT"
+    session = conflict["session_id"]
+    choices = client.post("/api/chat", json={
+        "message": "Any other telescope available at the same time?", "session_id": session,
+    }).json
+    assert choices["module"] == "booking"
+    assert [item["code"] for item in choices["data"]["telescopes"]] == ["T01", "T03"]
+    preview = client.post("/api/chat", json={"message": "Select T01", "session_id": session}).json
+    assert preview["status"] == "NEEDS_CONFIRMATION"
+    assert preview["data"]["draft"]["end_time"] == "2026-12-05T21:30:00+05:30"
+    saved = client.post("/api/chat", json={"message": "Confirm booking", "session_id": session}).json
+    assert saved["status"] == "COMPLETED"
+    assert saved["data"]["reservation"]["telescope_id"] == "T01"
+    assert len(requests) == 3
+
+
+def test_saved_reservation_management_is_unavailable(gemini_chat):
     client, responses, requests = gemini_chat
     responses.append(tool_call("booking_unavailable"))
-    result = client.post("/api/chat", json={"message": "Please reserve T03 for Jupiter tonight"}).json
+    result = client.post("/api/chat", json={"message": "Show my reservations"}).json
     assert result["orchestration"] == "gemini"
     assert result["status"] == "REJECTED"
     assert result["error_code"] == "FEATURE_UNAVAILABLE"

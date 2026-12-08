@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from src.core.database import get_db_connection
+from src.core.time_slots import Interval, now_local
 from src.modules.astronomy import service as astronomy_service
 from src.modules.telescopes import service as telescope_service
 
@@ -16,7 +18,6 @@ UTC = ZoneInfo("UTC")
 MAX_SLOT_HOURS = 6
 NIGHT_START_HOUR = 18  # 18:00 IST
 NIGHT_END_HOUR = 6     # 06:00 IST next day
-OPTICAL_TYPES = {"reflector", "refractor", "optical", "catadioptric"}
 
 
 def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
@@ -27,7 +28,7 @@ def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
         raw = ts.strip().replace("Z", "+00:00")
         dt = datetime.fromisoformat(raw)
         return dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -46,31 +47,17 @@ def _parse_utc(ts: Optional[str]) -> Optional[datetime]:
 
 
 def _now_ist() -> datetime:
-    """Resolve current observatory demo clock (defaults to 2026-12-05 18:00 IST)."""
-    try:
-        from src.core import time_slots
-
-        for attr in ("now_local", "get_demo_now", "DEMO_NOW", "DEFAULT_NOW"):
-            val = getattr(time_slots, attr, None)
-            dt = val() if callable(val) else val
-            if isinstance(dt, datetime):
-                return dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
-            if isinstance(dt, str):
-                parsed = _parse_iso(dt)
-                if parsed:
-                    return parsed
-    except Exception:
-        pass
-    return datetime(2026, 12, 5, 18, 0, 0, tzinfo=IST)
+    return now_local().astimezone(IST)
 
 
 def _generate_booking_id(now: datetime) -> str:
-    return f"RES-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+    return f"RES-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:12].upper()}"
 
 
 def _format_telescope_code(raw: Any) -> str:
-    s = str(raw or "").strip()
-    return f"T{int(s):02d}" if s.isdigit() else s.upper()
+    code = str(raw or "").strip().upper()
+    digits = code.removeprefix("TEL-").removeprefix("T")
+    return f"T{int(digits):02d}" if digits.isascii() and digits.isdecimal() and len(digits) <= 10 else code
 
 
 def _format_telescope_card(scope: Dict[str, Any]) -> Dict[str, Any]:
@@ -107,13 +94,12 @@ def _fmt_window_pair(start_dt: datetime, end_dt: datetime) -> str:
 def _resolve_telescope(conn, telescope_id: str) -> Optional[Dict[str, Any]]:
     """Find a telescope by ID, code (e.g. T01), or name using M2's catalog."""
     needle = str(telescope_id).strip().lower()
-    needle_num = str(int(needle[1:])) if needle.startswith("t") and needle[1:].isdigit() else needle
     for row in telescope_service.catalog(conn):
         t = dict(row)
         tid = str(t.get("id") or t.get("telescope_id") or "").lower()
         code = str(t.get("code") or "").lower()
         name = str(t.get("name") or "").lower()
-        if needle in (tid, code, name) or needle_num == tid:
+        if needle in (tid, name) or _format_telescope_code(telescope_id).lower() == code:
             return t
     return None
 
@@ -187,29 +173,9 @@ def _target_category(conn, target_name: str) -> str:
 
 
 def _is_scope_compatible(scope: Dict[str, Any], category: str) -> bool:
-    """Check whether a telescope supports a given target category via supported_targets."""
-    if not category:
-        return True
-    cat = category.strip().lower()
-
-    supported = (
-        scope.get("supported_targets")
-        or scope.get("supported_categories")
-        or scope.get("target_categories")
+    return telescope_service.is_compatible(
+        scope, telescope_service.EquipmentRequirements(target_category=category or None),
     )
-    if supported:
-        if isinstance(supported, str):
-            supported_items = {s.strip().lower() for s in supported.split(",") if s.strip()}
-        else:
-            supported_items = {str(s).strip().lower() for s in supported}
-        return cat in supported_items
-
-    scope_type = str(scope.get("telescope_type") or scope.get("type") or "").strip().lower()
-    if "radio" in cat:
-        return scope_type == "radio"
-    if "solar" in cat or "sun" in cat:
-        return scope_type == "solar"
-    return scope_type in OPTICAL_TYPES or not scope_type
 
 
 def list_operational_telescopes() -> List[Dict[str, Any]]:
@@ -241,7 +207,7 @@ def list_observable_targets_with_windows(telescope_id: Optional[str] = None) -> 
                 continue
             wins = _get_target_windows(conn, tid, name)
             upcoming = [(ws, we) for ws, we in wins if we > now]
-            display_wins = upcoming or wins
+            display_wins = upcoming
             if not display_wins:
                 continue
             win_str = ", ".join(_fmt_window_pair(ws, we) for ws, we in display_wins)
@@ -266,8 +232,9 @@ def list_compatible_telescopes(target_name: str) -> Dict[str, Any]:
     """Return full operational telescope records compatible with target_name's category."""
     with get_db_connection() as conn:
         _, resolved_name = _resolve_target_record(conn, target_name)
-        display_name = resolved_name or target_name
-        category = _target_category(conn, display_name)
+        if resolved_name is None:
+            return {"target_name": target_name, "category": "", "telescopes": []}
+        category = _target_category(conn, resolved_name)
         compatible: List[Dict[str, Any]] = []
         for row in telescope_service.catalog(conn):
             scope = dict(row)
@@ -275,17 +242,19 @@ def list_compatible_telescopes(target_name: str) -> Dict[str, Any]:
                 continue
             if _is_scope_compatible(scope, category):
                 compatible.append(_format_telescope_card(scope))
-    return {"target_name": display_name, "category": category, "telescopes": compatible}
+    return {"target_name": resolved_name, "category": category, "telescopes": compatible}
 
 
 def check_telescope_compatibility(telescope_id: str, target_name: str) -> Optional[Dict[str, Any]]:
     """Return a REJECTED dict with compatible telescope cards if telescope_id cannot observe target_name."""
-    if not telescope_id or not target_name:
+    if not telescope_id:
         return None
     with get_db_connection() as conn:
         scope = _resolve_telescope(conn, telescope_id)
         if not scope:
-            return None
+            return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.")
+        if not telescope_service.is_operational(scope):
+            return _reject("EQUIPMENT_UNAVAILABLE", f"Telescope {scope['code']} is unavailable.")
         category = _target_category(conn, target_name)
         if _is_scope_compatible(scope, category):
             return None
@@ -302,177 +271,177 @@ def check_telescope_compatibility(telescope_id: str, target_name: str) -> Option
     }
 
 
-def validate_slot_and_visibility(
-    target_name: str,
-    start_time: str,
-    end_time: str,
-) -> Optional[Dict[str, Any]]:
-    """
-    Validate time range, observatory clock, max duration, and target visibility window.
-    Returns a REJECTED dict with allowed IST windows if invalid, or None if valid.
-    """
+def _reject(code, message, **data):
+    return {"status": "REJECTED", "code": code, "message": message, **data}
+
+
+def validate_slot_and_visibility(target_name, start_time, end_time, *, connection=None):
+    """Check the full interval against the demo clock and the M2 visibility rule."""
+    start, end = _parse_iso(start_time), _parse_iso(end_time)
+    if start is None or end is None:
+        return _reject("INVALID_TIME_FORMAT", "Use a valid date and time.")
+    if start >= end:
+        return _reject("INVALID_TIME_RANGE", "End time must be after start time.")
+    if end - start > timedelta(hours=MAX_SLOT_HOURS):
+        return _reject("EXCEEDS_MAX_DURATION", f"Maximum booking duration is {MAX_SLOT_HOURS} hours.")
     now = _now_ist()
-    start_dt, end_dt = _parse_iso(start_time), _parse_iso(end_time)
-    if not start_dt or not end_dt:
-        return {"status": "REJECTED", "code": "INVALID_TIME_FORMAT", "message": "Use a valid date and time."}
-    if start_dt >= end_dt:
-        return {"status": "REJECTED", "code": "INVALID_TIME_RANGE", "message": "End time must be after start time."}
+    if start <= now:
+        return _reject("PAST_TIME_SLOT", f"Choose a time after the demo clock ({_fmt_dt_ist(now)} IST).")
 
-    duration_h = (end_dt - start_dt).total_seconds() / 3600.0
-    if duration_h > MAX_SLOT_HOURS:
-        return {
-            "status": "REJECTED",
-            "code": "EXCEEDS_MAX_DURATION",
-            "message": f"Maximum booking duration is {MAX_SLOT_HOURS} hours.",
-        }
-
-    with get_db_connection() as conn:
-        tid, resolved_name = _resolve_target_record(conn, target_name)
-        windows = (
-            _get_target_windows(conn, tid or target_name, resolved_name or target_name)
-            if (tid or target_name)
-            else []
-        )
-        allowed_str = ", ".join(_fmt_window_pair(ws, we) for ws, we in windows)
-
-        if start_dt < now:
-            hint = (
-                f" Available time is only {allowed_str}. I can book only within this window."
-                if allowed_str
-                else f" Current observatory time is {_fmt_dt_ist(now)} IST."
-            )
-            return {
-                "status": "REJECTED",
-                "code": "PAST_TIME_SLOT",
-                "message": f"{_fmt_dt_ist(start_dt)} IST is before current observatory time ({_fmt_dt_ist(now)} IST).{hint}",
-                "allowed_windows": allowed_str,
-            }
-
-        if windows:
-            fits = any(start_dt >= ws and end_dt <= we for ws, we in windows)
-            if not fits:
-                label = resolved_name or target_name
-                return {
-                    "status": "REJECTED",
-                    "code": "OUTSIDE_VISIBILITY_WINDOW",
-                    "message": (
-                        f"Available time for {label} is only {allowed_str}. "
-                        f"I can book only within this window."
-                    ),
-                    "allowed_windows": allowed_str,
-                }
-
+    # The chat may collect time before a target has been selected.
+    if not target_name:
+        return None
+    with (get_db_connection() if connection is None else nullcontext(connection)) as conn:
+        target_id, name = _resolve_target_record(conn, target_name)
+        if target_id is None:
+            return _reject("UNKNOWN_TARGET", f"Target '{target_name}' was not found.")
+        visibility = astronomy_service.check_visibility(target_id, start, end, connection=conn)
+        if not visibility.ok:
+            windows = _get_target_windows(conn, target_id, name)
+            allowed = ", ".join(_fmt_window_pair(ws, we) for ws, we in windows if we > now)
+            message = f"{name} is not visible for that full interval."
+            message += f" Demo visibility: {allowed}." if allowed else " There are no upcoming demo visibility windows."
+            return _reject("OUTSIDE_VISIBILITY_WINDOW", message, allowed_windows=allowed)
     return None
 
 
-def check_slot_conflicts(
-    telescope_id: str,
-    start_time: str,
-    end_time: str,
-) -> Dict[str, Any]:
-    """Return any CONFIRMED reservations overlapping [start_time, end_time)."""
-    start_dt, end_dt = _parse_iso(start_time), _parse_iso(end_time)
-    if not telescope_id or not start_dt or not end_dt or start_dt >= end_dt:
-        return {
-            "status": "REJECTED",
-            "code": "INVALID_TIME_RANGE",
-            "available": False,
-            "message": "Provide a valid telescope_id and ISO-8601 start_time < end_time.",
-            "conflicts": [],
-        }
-
-    tid = _format_telescope_code(telescope_id)
-    with get_db_connection() as conn:
-        rows = conn.execute(
+def _conflicts(conn, telescope_code, start, end):
+    return [
+        dict(row)
+        for row in conn.execute(
             """
             SELECT booking_id, target_id, observer_name, start_time, end_time
             FROM reservations
-            WHERE UPPER(telescope_id) = ?
+            WHERE telescope_id COLLATE NOCASE IN (?, ?)
               AND status = 'CONFIRMED'
-              AND start_time < ?
-              AND end_time > ?
-            ORDER BY start_time ASC
+              AND julianday(start_time) < julianday(?)
+              AND julianday(end_time) > julianday(?)
+            ORDER BY julianday(start_time), booking_id
             """,
-            (tid, end_dt.isoformat(), start_dt.isoformat()),
-        ).fetchall()
+            (telescope_code, f"TEL-{telescope_code[1:]}", end.isoformat(), start.isoformat()),
+        )
+    ]
 
-    conflicts = [dict(r) for r in rows]
+
+def _check_equipment(conn, telescope, category, start=None, end=None):
+    return telescope_service.check_equipment(
+        telescope["id"], telescope_service.EquipmentRequirements(target_category=category),
+        start, end, connection=conn,
+    )
+
+
+def check_slot_conflicts(telescope_id: str, start_time: str, end_time: str) -> Dict[str, Any]:
+    """Return confirmed reservations overlapping the half-open interval."""
+    start, end = _parse_iso(start_time), _parse_iso(end_time)
+    if not telescope_id or start is None or end is None or start >= end:
+        return _reject("INVALID_TIME_RANGE", "Provide a telescope and a valid time range.", available=False, conflicts=[])
+    with get_db_connection() as conn:
+        telescope = _resolve_telescope(conn, telescope_id)
+        if telescope is None:
+            return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.",
+                           available=False, conflicts=[])
+        code = telescope["code"]
+        conflicts = _conflicts(conn, code, start, end)
     return {
-        "status": "COMPLETED",
-        "available": len(conflicts) == 0,
-        "telescope_id": tid,
-        "start_time": start_dt.isoformat(),
-        "end_time": end_dt.isoformat(),
-        "conflicts": conflicts,
+        "status": "COMPLETED", "available": not conflicts, "telescope_id": code,
+        "start_time": start.isoformat(), "end_time": end.isoformat(), "conflicts": conflicts,
     }
 
 
-def find_available_slots(
-    telescope_id: str,
-    date_str: str,
-    duration_hours: float = 2.0,
-) -> Dict[str, Any]:
-    """Find open observation windows on a night (18:00 IST -> 06:00 IST next day)."""
-    if duration_hours <= 0 or duration_hours > MAX_SLOT_HOURS:
-        return {
-            "status": "REJECTED",
-            "code": "INVALID_DURATION",
-            "message": f"Duration must be between 0 and {MAX_SLOT_HOURS} hours.",
-            "available_slots": [],
-        }
-
-    try:
-        night_start = datetime.fromisoformat(
-            f"{date_str}T{NIGHT_START_HOUR:02d}:00:00+05:30"
-        ).astimezone(IST)
-    except ValueError:
-        return {
-            "status": "REJECTED",
-            "code": "INVALID_DATE",
-            "message": "Use YYYY-MM-DD format for date_str.",
-            "available_slots": [],
-        }
-
-    night_end = (night_start + timedelta(days=1)).replace(
-        hour=NIGHT_END_HOUR, minute=0, second=0
-    )
-    tid = _format_telescope_code(telescope_id)
-
+def find_booking_alternatives(telescope_id, target_name, start_time, end_time):
+    """Find other compatible, unreserved telescopes for an unchanged draft interval."""
     with get_db_connection() as conn:
-        booked = conn.execute(
-            """
-            SELECT start_time, end_time
-            FROM reservations
-            WHERE UPPER(telescope_id) = ?
-              AND status = 'CONFIRMED'
-              AND start_time < ?
-              AND end_time > ?
-            ORDER BY start_time ASC
-            """,
-            (tid, night_end.isoformat(), night_start.isoformat()),
-        ).fetchall()
-
-    cursor = max(night_start, _now_ist())
-    min_delta = timedelta(hours=duration_hours)
-    free_slots: List[Dict[str, str]] = []
-
-    for row in booked:
-        b_start = _parse_iso(row["start_time"])
-        b_end = _parse_iso(row["end_time"])
-        if b_start and b_start > cursor and (b_start - cursor) >= min_delta:
-            free_slots.append({"start_time": cursor.isoformat(), "end_time": b_start.isoformat()})
-        if b_end and b_end > cursor:
-            cursor = b_end
-
-    if night_end > cursor and (night_end - cursor) >= min_delta:
-        free_slots.append({"start_time": cursor.isoformat(), "end_time": night_end.isoformat()})
-
+        issue = validate_slot_and_visibility(target_name, start_time, end_time, connection=conn)
+        if issue:
+            return issue
+        start, end = _parse_iso(start_time), _parse_iso(end_time)
+        category = _target_category(conn, target_name)
+        original = _resolve_telescope(conn, telescope_id) if telescope_id else None
+        telescopes = [
+            _format_telescope_card(scope)
+            for scope in telescope_service.catalog(conn)
+            if (original is None or scope["id"] != original["id"])
+            and _check_equipment(conn, scope, category, start, end).ok
+            and not _conflicts(conn, scope["code"], start, end)
+        ]
+        name = _resolve_target_record(conn, target_name)[1]
+    period = _fmt_window_pair(start, end)
+    if not telescopes:
+        return _reject("NO_BOOKABLE_TELESCOPE",
+                       f"No other telescope can be booked for {name} ({period}). Try another time.")
     return {
-        "status": "COMPLETED",
-        "telescope_id": tid,
-        "date": date_str,
-        "duration_hours": duration_hours,
-        "available_slots": free_slots,
+        "status": "NEEDS_INPUT", "telescopes": telescopes,
+        "message": f"Select a telescope available for {name} ({period}). Your booking details are saved in this draft.",
+    }
+
+
+def _open_windows(conn, telescope, search):
+    start, end = search.start.astimezone(IST), search.end.astimezone(IST)
+    reserved = [
+        (_parse_iso(row["start_time"]), _parse_iso(row["end_time"]))
+        for row in _conflicts(conn, telescope["code"], start, end)
+    ]
+    start_sql, end_sql = search.sql_bounds()
+    maintenance = conn.execute(
+        """
+        SELECT start_utc, end_utc FROM maintenance_windows
+        WHERE telescope_id = ? AND start_utc < ? AND end_utc > ?
+        """,
+        (telescope["id"], end_sql, start_sql),
+    )
+    blocked = reserved + [(_parse_utc(row["start_utc"]), _parse_utc(row["end_utc"])) for row in maintenance]
+    cursor = start
+    for block_start, block_end in sorted(block for block in blocked if all(block)):
+        if block_start > cursor:
+            yield Interval(cursor, min(block_start, end))
+        cursor = max(cursor, block_end)
+    if cursor < end:
+        yield Interval(cursor, end)
+
+
+def find_available_slots(telescope_id: str, date_str: str, duration_hours: float = 2.0, *, target_name=None):
+    """Find night windows with enough time after excluding reservations and maintenance."""
+    if not 0 < duration_hours <= MAX_SLOT_HOURS:
+        return _reject("INVALID_DURATION", f"Duration must be positive and at most {MAX_SLOT_HOURS} hours.",
+                       available_slots=[])
+    try:
+        night_start = datetime.fromisoformat(f"{date_str}T{NIGHT_START_HOUR:02d}:00:00").replace(tzinfo=IST)
+        night_end = (night_start + timedelta(days=1)).replace(hour=NIGHT_END_HOUR)
+    except (ValueError, OverflowError):
+        return _reject("INVALID_DATE", "Use YYYY-MM-DD format for the observation night.", available_slots=[])
+
+    now = _now_ist()
+    start = max(night_start, now.replace(second=0, microsecond=0) + timedelta(minutes=1))
+    with get_db_connection() as conn:
+        telescope = _resolve_telescope(conn, telescope_id)
+        if telescope is None:
+            return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.", available_slots=[])
+        target_id = None
+        category = None
+        if target_name:
+            target_id, _ = _resolve_target_record(conn, target_name)
+            if target_id is None:
+                return _reject("UNKNOWN_TARGET", f"Target '{target_name}' was not found.", available_slots=[])
+            category = _target_category(conn, target_name)
+        equipment = _check_equipment(conn, telescope, category)
+        if not equipment.ok:
+            return _reject(equipment.error_code, f"Telescope {telescope['code']} is unavailable for this request.",
+                           available_slots=[])
+        windows = list(_open_windows(conn, telescope, Interval(start, night_end))) if start < night_end else []
+        if target_id:
+            windows = [
+                visible
+                for window in windows
+                for visible in astronomy_service.find_visibility_windows(target_id, window, connection=conn)
+            ]
+        available = [
+            {"start_time": window.start.astimezone(IST).isoformat(), "end_time": window.end.astimezone(IST).isoformat()}
+            for window in windows
+            if window.end - window.start >= timedelta(hours=duration_hours)
+        ]
+    return {
+        "status": "COMPLETED", "telescope_id": telescope["code"], "date": date_str,
+        "duration_hours": duration_hours, "available_slots": available,
     }
 
 
@@ -485,110 +454,59 @@ def create_reservation(
     notes: str = "",
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """
-    Validate time, M2 target/visibility/telescope compatibility, and commit atomically
-    inside a SQLite BEGIN IMMEDIATE transaction.
-    """
-    telescope_id = str(telescope_id or "").strip()
-    target_name = str(target_name or "").strip()
+    """Validate a booking and lock the database before checking and inserting a confirmed row."""
     observer_name = str(observer_name or "").strip()
-
-    slot_check = validate_slot_and_visibility(target_name, start_time, end_time)
-    if slot_check:
-        return slot_check
-
-    now = _now_ist()
-    start_dt = _parse_iso(start_time)
-    end_dt = _parse_iso(end_time)
-    booking_id = _generate_booking_id(now)
-
+    if not observer_name:
+        return _reject("OBSERVER_REQUIRED", "Provide an observer name.")
     with get_db_connection() as conn:
-        target_id, resolved_target_name = _resolve_target_record(conn, target_name)
-        if not target_id or not resolved_target_name:
-            return {"status": "REJECTED", "code": "UNKNOWN_TARGET", "message": f"Target '{target_name}' not found."}
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        issue = validate_slot_and_visibility(target_name, start_time, end_time, connection=conn)
+        if issue:
+            return issue
+        target_id, name = _resolve_target_record(conn, target_name)
+        if target_id is None:
+            return _reject("UNKNOWN_TARGET", "Choose a known demo target.")
+        telescope = _resolve_telescope(conn, telescope_id)
+        if telescope is None:
+            return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.")
 
-        scope = _resolve_telescope(conn, telescope_id)
-        if not scope:
-            return {"status": "REJECTED", "code": "UNKNOWN_TELESCOPE", "message": f"Telescope '{telescope_id}' not found."}
-        if not telescope_service.is_operational(scope):
-            return {"status": "REJECTED", "code": "EQUIPMENT_UNAVAILABLE", "message": f"Telescope '{telescope_id}' is not operational."}
+        start, end = _parse_iso(start_time), _parse_iso(end_time)
+        code = telescope["code"]
+        equipment = _check_equipment(conn, telescope, _target_category(conn, name), start, end)
+        if not equipment.ok:
+            if equipment.error_code == "INCOMPATIBLE_EQUIPMENT":
+                return _reject("INCOMPATIBLE_TELESCOPE", f"Telescope {code} cannot observe {name}.")
+            return _reject("EQUIPMENT_UNAVAILABLE", f"Telescope {code} is unavailable during that slot.")
+        conflicts = _conflicts(conn, code, start, end)
+        if conflicts:
+            return _reject("SLOT_CONFLICT", f"Telescope {code} already has a conflicting reservation in this slot.",
+                           conflicts=conflicts)
 
-        category = _target_category(conn, resolved_target_name)
-        if not _is_scope_compatible(scope, category):
-            return check_telescope_compatibility(telescope_id, resolved_target_name) or {
-                "status": "REJECTED",
-                "code": "INCOMPATIBLE_TELESCOPE",
-                "message": f"Telescope '{telescope_id}' is not compatible with {resolved_target_name}.",
-            }
-
-        raw_tid = scope.get("code") or scope.get("id") or telescope_id
-        tid = _format_telescope_code(raw_tid)
-
+        now = _now_ist()
         record = {
-            "booking_id": booking_id,
-            "telescope_id": tid,
-            "target_id": target_id,
-            "target_name": resolved_target_name,
-            "observer_name": observer_name,
-            "start_time": start_dt.isoformat(),
-            "end_time": end_dt.isoformat(),
-            "status": "CONFIRMED",
-            "notes": (notes or "").strip(),
+            "booking_id": "SIM-PREVIEW" if dry_run else _generate_booking_id(now),
+            "telescope_id": code, "target_id": target_id, "target_name": name, "observer_name": observer_name,
+            "start_time": start.isoformat(), "end_time": end.isoformat(),
+            "status": "SIMULATED" if dry_run else "CONFIRMED", "notes": (notes or "").strip(),
             "created_at": now.isoformat(),
         }
-
-        conn.execute("PRAGMA busy_timeout = 5000")
-        conn.execute("BEGIN IMMEDIATE")
-        conflicts = conn.execute(
-            """
-            SELECT booking_id, target_id, observer_name, start_time, end_time
-            FROM reservations
-            WHERE UPPER(telescope_id) = ?
-              AND status = 'CONFIRMED'
-              AND start_time < ?
-              AND end_time > ?
-            """,
-            (tid, end_dt.isoformat(), start_dt.isoformat()),
-        ).fetchall()
-
-        if conflicts:
-            conn.rollback()
-            return {
-                "status": "REJECTED",
-                "code": "SLOT_CONFLICT",
-                "message": f"Telescope {tid} already has a conflicting reservation in this slot.",
-                "conflicts": [dict(c) for c in conflicts],
-            }
-
         if dry_run:
-            conn.rollback()
             return {
-                "status": "SIMULATED",
-                "message": "Dry-run validation passed. No reservation was written.",
-                "reservation": {**record, "booking_id": "SIM-PREVIEW", "status": "SIMULATED"},
+                "status": "SIMULATED", "message": "Dry-run validation passed. No reservation was written.",
+                "reservation": record,
             }
 
         conn.execute(
             """
             INSERT INTO reservations
-            (booking_id, telescope_id, target_id, observer_name,
-             start_time, end_time, status, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, ?)
+            (booking_id, telescope_id, target_id, observer_name, start_time, end_time, status, notes, created_at)
+            VALUES (:booking_id, :telescope_id, :target_id, :observer_name, :start_time, :end_time,
+                    :status, :notes, :created_at)
             """,
-            (
-                booking_id,
-                tid,
-                target_id,
-                record["observer_name"],
-                record["start_time"],
-                record["end_time"],
-                record["notes"],
-                record["created_at"],
-            ),
+            record,
         )
-
     return {
-        "status": "COMPLETED",
-        "message": f"Reservation {booking_id} confirmed for {record['target_name']} on {tid}.",
+        "status": "COMPLETED", "message": f"Reservation {record['booking_id']} confirmed for {name} on {code}.",
         "reservation": record,
     }

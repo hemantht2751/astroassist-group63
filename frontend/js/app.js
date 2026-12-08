@@ -103,6 +103,14 @@ function slotCard(target, slot) {
 
 function replyContent(result) {
     const data = result.data || {};
+    if (result.status === "NEEDS_CONFIRMATION" && data.draft) {
+        const review = element("li", "result-card booking-review");
+        review.append(
+            promptButton("Confirm booking", "Confirm booking"),
+            promptButton("Discard draft", "Discard draft"),
+        );
+        return { message: result.message, cards: [review] };
+    }
     if (data.telescopes?.length) {
         const count = data.telescopes.length;
         const defaultMessage = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
@@ -117,7 +125,7 @@ function replyContent(result) {
     }
     if (data.targets?.length) {
         const message = data.custom_message ? result.message : "Visible targets in the demo.";
-        return { message, cards: data.targets.map(target => targetCard(target, true)) };
+        return { message, cards: data.targets.map(target => targetCard(target, Boolean(data.bookable))) };
     }
     if (data.telescope && data.eligible === undefined) {
         return { message: "Telescope specifications", cards: [telescopeCard(data.telescope, false)] };
@@ -127,6 +135,9 @@ function replyContent(result) {
 
 function showTurn(speaker, message, { label, tone, simulated, orchestration, cards = [], original = message } = {}) {
     const isUser = speaker === "You";
+    if (isUser) {
+        for (const button of log.querySelectorAll(".booking-review button")) button.disabled = true;
+    }
     const entry = element("article", isUser ? "chat-turn chat-turn-user" : "chat-turn");
     const heading = element("div", "turn-heading");
     heading.append(element("strong", "", speaker));

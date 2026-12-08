@@ -35,11 +35,7 @@ def _format_window_ist(start_iso: str, end_iso: str) -> str:
 def _targets_menu_lines(telescope_id: Optional[str] = None) -> str:
     items = service.list_observable_targets_with_windows(telescope_id)
     if not items:
-        return (
-            "- Jupiter: 5 Dec, 8:00 PM – 11:00 PM IST\n"
-            "- Moon: 5 Dec, 11:30 PM – 6 Dec, 12:00 AM IST\n"
-            "- Orion Nebula: 5 Dec, 7:00 PM – 9:30 PM IST"
-        )
+        return "There are no upcoming demo visibility windows for this selection."
     return "\n".join(f"- {it['name']} ({it['category']}): {it['window']}" for it in items)
 
 
@@ -80,8 +76,7 @@ def _prompt_for_missing(missing: List[str], session_slots: Dict[str, Any]) -> st
         target = service.resolve_target_display_name(str(session_slots["target_name"]))
         window = _format_window_ist(session_slots["start_time"], session_slots["end_time"])
         return (
-            f"Ready to book {target} on {scope} ({window}). "
-            f"Please enter your observer name to confirm:"
+            f"Draft for {target} on {scope} ({window}). Enter the observer name to review it."
         )
     return "Please provide the remaining booking details."
 
@@ -90,6 +85,8 @@ def handle_find_slots(
     telescope_id: str,
     date_str: str = "2026-12-05",
     duration_hours: float = 2.0,
+    *,
+    target_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Handler for available-slot search queries."""
     if not telescope_id:
@@ -98,12 +95,14 @@ def handle_find_slots(
             "missing_slots": ["telescope_id"],
             "message": "Please specify a telescope ID to search available slots.",
         }
-    return service.find_available_slots(telescope_id, date_str, duration_hours)
+    return service.find_available_slots(telescope_id, date_str, duration_hours, target_name=target_name)
 
 
 def handle_booking_turn(
     session_slots: Dict[str, Any],
     incoming_slots: Dict[str, Any],
+    *,
+    confirm: bool = False,
 ) -> Dict[str, Any]:
     """
     Multi-turn booking handler:
@@ -112,6 +111,12 @@ def handle_booking_turn(
     - Validates telescope-target compatibility and visibility windows immediately.
     - Returns structured telescope or target cards when prompting for selection.
     """
+    ready = session_slots.pop("ready_to_confirm", False)
+    if confirm and not ready:
+        return {
+            "status": "NEEDS_INPUT",
+            "message": "There is no booking ready to confirm. Provide or update the draft details first.",
+        }
     cleaned_incoming = dict(incoming_slots)
     if cleaned_incoming.get("target_name"):
         cleaned_incoming["target_name"] = service.resolve_target_display_name(
@@ -131,15 +136,15 @@ def handle_booking_turn(
         if bad_slot:
             return bad_slot
 
-    for key in (*REQUIRED_SLOTS, "notes", "dry_run"):
+    for key in (*REQUIRED_SLOTS, "date", "duration_minutes", "notes", "dry_run"):
         val = cleaned_incoming.get(key)
         if val is not None and (not isinstance(val, str) or val.strip()):
             session_slots[key] = val.strip() if isinstance(val, str) else val
 
-    if session_slots.get("telescope_id") and session_slots.get("target_name"):
+    if session_slots.get("telescope_id"):
         mismatch = service.check_telescope_compatibility(
             str(session_slots["telescope_id"]),
-            str(session_slots["target_name"]),
+            str(session_slots.get("target_name") or ""),
         )
         if mismatch:
             session_slots.pop("telescope_id", None)
@@ -198,6 +203,7 @@ def handle_booking_turn(
                     payload["message"] = "Select an operational telescope to book a slot:"
         return payload
 
+    simulate = bool(session_slots.get("dry_run", False))
     result = service.create_reservation(
         telescope_id=session_slots["telescope_id"],
         target_name=session_slots["target_name"],
@@ -205,11 +211,17 @@ def handle_booking_turn(
         end_time=session_slots["end_time"],
         observer_name=session_slots["observer_name"],
         notes=session_slots.get("notes", ""),
-        dry_run=bool(session_slots.get("dry_run", False)),
+        dry_run=simulate or not confirm,
     )
 
+    if result.get("status") == "SIMULATED" and not simulate:
+        session_slots["ready_to_confirm"] = True
+        draft = result["reservation"].copy()
+        draft.pop("booking_id")
+        draft["status"] = "PENDING_CONFIRMATION"
+        return {"status": "NEEDS_CONFIRMATION", "draft": draft}
+
     if result.get("status") in ("COMPLETED", "SIMULATED"):
-        for k in (*REQUIRED_SLOTS, "notes", "dry_run"):
-            session_slots.pop(k, None)
+        session_slots.clear()
 
     return result
