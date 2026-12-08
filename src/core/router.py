@@ -16,7 +16,6 @@ from src.core.time_slots import now_local
 from src.modules.astronomy import handler as astronomy
 from src.modules.astronomy.service import find_targets, resolve_target
 from src.modules.booking import handle_booking_turn, handle_find_slots
-from src.modules.booking.handler import handle_alternative_telescopes
 from src.modules.booking.service import list_observable_targets_with_windows
 from src.modules.telescopes import handler as telescopes
 from src.modules.telescopes.service import catalog
@@ -36,21 +35,12 @@ UNKNOWN_TARGET_MESSAGE = "Which demo target? Try Jupiter, Moon, Orion Nebula (M4
 
 EXPLICIT_BOOK_RE = re.compile(r"\b(?:book|reserve)\b")
 BOOKING_CREATE_RE = re.compile(r"\b(?:book|bookings?|reserve|confirm|simulate|dry[\s-]?run)\b")
-CONFIRM_BOOKING_RE = re.compile(r"\b(?:confirm(?:\s+booking)?|yes,?\s*confirm)\b")
-ALTERNATIVE_TELESCOPE_RE = re.compile(
-    r"\b(?:other|another|alternative|different)\s+telescope|"
-    r"\bavailable\s+at\s+the\s+same\s+time\b|"
-    r"\bwhich\s+telescope\s+is\s+available\b"
-)
 BOOKING_M4_RE = re.compile(
     r"\b(?:reschedule|cancel|delete|modify|my bookings?|list bookings?|reservations?)\b"
 )
 FIND_SLOTS_RE = re.compile(
     r"\b(?:available|open|free)\s+(?:observation\s+)?slots?\b|"
     r"\b(?:find|show|check|what|which)\b.*\bslots?\b"
-)
-ISO_DT_RANGE_RE = re.compile(
-    r"\b(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2}(?::\d{2})?)\s*(?:to|-|–|until|till)\s*(\d{4}-\d{2}-\d{2})[T ](\d{1,2}:\d{2}(?::\d{2})?)\b"
 )
 TIME_RANGE_RE = re.compile(
     r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
@@ -76,21 +66,6 @@ TARGET_PARTIAL_STOPWORDS = {
 }
 
 
-def _has_active_booking_draft(context) -> bool:
-    draft = context.get("booking_slots") or {}
-    return any(
-        draft.get(k)
-        for k in (
-            "target_name",
-            "start_time",
-            "end_time",
-            "observer_name",
-            "last_conflicted_telescope",
-            "awaiting_confirmation",
-        )
-    )
-
-
 def detect_intent(text, entities, issues, context, target_ids, telescope_ids):
     previous = context.get("intent")
     prior_module = context.get("module")
@@ -100,13 +75,6 @@ def detect_intent(text, entities, issues, context, target_ids, telescope_ids):
         return "booking", "FIND_SLOTS"
     if BOOKING_M4_RE.search(text) and not BOOKING_CREATE_RE.search(text):
         return "system", "BOOKING_M4"
-    if CONFIRM_BOOKING_RE.search(text) and (
-        prior_module == "booking" or (context.get("booking_slots") or {}).get("awaiting_confirmation")
-    ):
-        return "booking", "BOOKING"
-    if (prior_module == "booking" or _has_active_booking_draft(context)) and ALTERNATIVE_TELESCOPE_RE.search(text):
-        if not TARGET_LIST.search(text) and not TELESCOPE_LIST.search(text):
-            return "booking", "ALTERNATIVE_TELESCOPES"
     if BOOKING_CREATE_RE.search(text):
         return "booking", "BOOKING"
     if prior_module == "booking" and context.get("awaiting_input"):
@@ -163,11 +131,6 @@ def _to_24h(hour_str, minute_str, meridiem, fallback_meridiem=None):
     return hour, minute
 
 
-def _parse_local_dt(date_part: str, time_part: str) -> datetime:
-    dt = datetime.fromisoformat(f"{date_part}T{time_part}")
-    return dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
-
-
 def _extract_date_str(text, entities, now):
     raw_date = entities.get("date")
     if isinstance(raw_date, datetime):
@@ -192,15 +155,6 @@ def _extract_time_window(text, entities, date_str):
         st_iso = st.astimezone(IST).isoformat() if isinstance(st, datetime) else str(st)
         et_iso = et.astimezone(IST).isoformat() if isinstance(et, datetime) else str(et)
         return st_iso, et_iso
-
-    iso_rng = ISO_DT_RANGE_RE.search(text)
-    if iso_rng:
-        d1, t1, d2, t2 = iso_rng.groups()
-        start_dt = _parse_local_dt(d1, t1)
-        end_dt = _parse_local_dt(d2, t2)
-        if end_dt <= start_dt:
-            end_dt += timedelta(days=1)
-        return start_dt.isoformat(), end_dt.isoformat()
 
     rng = TIME_RANGE_RE.search(text)
     if rng:
@@ -435,7 +389,7 @@ def match_entities(text, intent, target_ids, telescope_ids, entities, issues, *,
         entities["target"] = target_ids[0]
     elif target_ids:
         issues["target"] = "Which one of those targets would you like to check?"
-    elif infer_unknown_target and intent not in {"LIST_VISIBLE_TARGETS", "BOOKING", "FIND_SLOTS", "ALTERNATIVE_TELESCOPES"}:
+    elif infer_unknown_target and intent not in {"LIST_VISIBLE_TARGETS", "BOOKING", "FIND_SLOTS"}:
         named_target = UNKNOWN_TARGET.search(text)
         if named_target:
             word = next(word for word in named_target.groups() if word)
@@ -450,13 +404,7 @@ def match_entities(text, intent, target_ids, telescope_ids, entities, issues, *,
 def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
     arguments = tool.arguments
     module, intent = tool.module, tool.intent
-    if (
-        (context.get("module") == "booking" or _has_active_booking_draft(context))
-        and ALTERNATIVE_TELESCOPE_RE.search(text)
-        and not BOOKING_M4_RE.search(text)
-    ):
-        module, intent = "booking", "ALTERNATIVE_TELESCOPES"
-    elif intent == "HELP" and context.get("module") == "booking" and context.get("awaiting_input"):
+    if intent == "HELP" and context.get("module") == "booking" and context.get("awaiting_input"):
         module, intent = "booking", context.get("intent", "BOOKING")
     elif (
         module != "booking"
@@ -540,19 +488,12 @@ def handle_turn(connection, turn, context, now, instruments, module, *, new_sear
         if intent == "FIND_SLOTS":
             tid = incoming.get("telescope_id") or booking_slots.get("telescope_id") or ""
             res = handle_find_slots(tid, date_str, dur_hours)
-        elif intent == "ALTERNATIVE_TELESCOPES":
-            res = handle_alternative_telescopes(booking_slots)
         else:
-            confirmed = bool(CONFIRM_BOOKING_RE.search(turn.message))
-            res = handle_booking_turn(booking_slots, incoming, confirmed=confirmed)
+            res = handle_booking_turn(booking_slots, incoming)
         if res.get("status") in ("COMPLETED", "SIMULATED") and intent != "FIND_SLOTS":
             context.pop("telescope_id", None)
             context.pop("target", None)
-        context.update(
-            module="booking",
-            intent=intent,
-            awaiting_input=res.get("status") in ("NEEDS_INPUT", "NEEDS_CONFIRMATION"),
-        )
+        context.update(module="booking", intent=intent, awaiting_input=res.get("status") == "NEEDS_INPUT")
         return ChatResult(
             "booking",
             res.get("status", "REJECTED"),
@@ -576,30 +517,42 @@ def handle_turn(connection, turn, context, now, instruments, module, *, new_sear
         result = telescopes.handle(turn, context, connection, now, instruments)
         if intent == "GET_TELESCOPE" and result.status == "COMPLETED":
             selected_tid = context.get("telescope_id") or turn.entities.get("telescope_id")
-            booking_slots = context.setdefault("booking_slots", {})
-            if selected_tid and (
-                _has_active_booking_draft(context)
-                or context.get("intent") in {"BOOKING", "ALTERNATIVE_TELESCOPES"}
-            ):
-                res = handle_booking_turn(
-                    booking_slots,
-                    {"telescope_id": str(selected_tid)},
-                    telescope_explicitly_selected=True,
+            if selected_tid:
+                booking_slots = context.setdefault("booking_slots", {})
+                if any(booking_slots.get(k) for k in ("target_name", "start_time", "end_time")):
+                    res = handle_booking_turn(booking_slots, {"telescope_id": str(selected_tid)})
+                    context.update(
+                        module="booking",
+                        intent="BOOKING",
+                        awaiting_input=res.get("status") == "NEEDS_INPUT",
+                    )
+                    return ChatResult(
+                        "booking",
+                        res.get("status", "NEEDS_INPUT"),
+                        _format_booking_result(res),
+                        data=_booking_result_data(res),
+                        error_code=res.get("code"),
+                    )
+
+                booking_slots["telescope_id"] = str(selected_tid)
+                targets = list_observable_targets_with_windows(str(selected_tid))
+                scope_code = (
+                    f"T{int(selected_tid):02d}"
+                    if str(selected_tid).isdigit()
+                    else str(selected_tid).upper()
                 )
-                context.update(
-                    module="booking",
-                    intent="BOOKING",
-                    awaiting_input=res.get("status") in ("NEEDS_INPUT", "NEEDS_CONFIRMATION"),
+                msg = (
+                    f"{scope_code} selected. Choose an observable target to book:"
+                    if targets
+                    else f"{scope_code} selected, but no demo targets are compatible with {scope_code} tonight. Select an optical telescope (e.g., T01, T03, T10) or ask for visible targets."
                 )
+                context.update(module="booking", intent="BOOKING", awaiting_input=True)
                 return ChatResult(
                     "booking",
-                    res.get("status", "NEEDS_INPUT"),
-                    _format_booking_result(res),
-                    data=_booking_result_data(res),
-                    error_code=res.get("code"),
+                    "NEEDS_INPUT",
+                    msg,
+                    data={"targets": targets, "bookable": True, "custom_message": True} if targets else {},
                 )
-            if selected_tid:
-                context["telescope_id"] = str(selected_tid)
     else:
         result = astronomy.handle(turn, context, connection, now)
         if intent == "LIST_VISIBLE_TARGETS" and result.data.get("targets"):

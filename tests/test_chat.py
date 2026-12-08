@@ -10,16 +10,20 @@ def test_s1_search_select_and_reuse_telescope(chat):
     assert chat("Show its specifications")["status"] == "NEEDS_INPUT"
     selection = chat("Select T03")
     details = chat("Show me its specifications")
-    assert selection["data"]["telescope"]["code"] == "T03"
+    assert selection["data"] == details["data"]
+    assert details["data"]["telescope"]["aperture_mm"] == 200
+    assert details["session_id"] == result["session_id"]
     assert details["data"]["simulated"] is True
 
 
 def test_telescope_equipment_and_timed_maintenance(chat):
     assert chat("Select T03")["status"] == "COMPLETED"
-    incompatible = chat("Can it use a Radio Receiver?")
-    assert incompatible["status"] in ("COMPLETED", "NEEDS_INPUT")
-    if incompatible["status"] == "COMPLETED" and "eligible" in incompatible.get("data", {}):
-        assert incompatible["data"]["eligible"] is False
+    assert chat("Can it use a Radio Receiver?")["error_code"] == "INCOMPATIBLE_EQUIPMENT"
+    maintained = chat("Is Research Telescope X available tonight at 9 PM for one hour?")
+    assert maintained["error_code"] == "EQUIPMENT_UNAVAILABLE"
+    assert chat("What about at 9:30 PM?")["data"]["eligible"] is True
+    assert chat("Can it use a CCD Camera and a laser?")["status"] == "NEEDS_INPUT"
+
 
 def test_timed_telescope_search_recovers_from_missing_duration(chat):
     question = chat("Which telescopes are available tonight at 9 PM?")

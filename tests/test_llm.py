@@ -1,7 +1,6 @@
 import io
 import json
 from collections import deque
-from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
@@ -151,21 +150,10 @@ def test_timed_telescope_search_keeps_context_when_only_time_changes(gemini_chat
     assert len(fresh["data"]["telescopes"]) == 10
 
 
-def test_gemini_booking_starts_draft_and_asks_for_missing_slots(gemini_chat):
-    client, responses, requests = gemini_chat
-    responses.append(tool_call("book_observation", {"telescope": "T03", "target": "Jupiter"}))
-    result = client.post("/api/chat", json={"message": "Please reserve T03 for Jupiter tonight"}).json
-    assert result["orchestration"] == "gemini"
-    assert result["status"] == "NEEDS_INPUT"
-    assert result["module"] == "booking"
-    assert result.get("error_code") != "FEATURE_UNAVAILABLE"
-    assert len(requests) == 1
-
-
-def test_gemini_m4_reservation_action_remains_unavailable(gemini_chat):
+def test_gemini_booking_stays_unavailable(gemini_chat):
     client, responses, requests = gemini_chat
     responses.append(tool_call("booking_unavailable"))
-    result = client.post("/api/chat", json={"message": "Cancel my reservation RES-20261205-0001"}).json
+    result = client.post("/api/chat", json={"message": "Please reserve T03 for Jupiter tonight"}).json
     assert result["orchestration"] == "gemini"
     assert result["status"] == "REJECTED"
     assert result["error_code"] == "FEATURE_UNAVAILABLE"
