@@ -56,7 +56,7 @@ function formatWindow({ start, end }) {
         " – " + endDay + timeFormat.format(endAt) + " IST";
 }
 
-function telescopeCard(telescope, selectable) {
+function telescopeCard(telescope, selectionPrompt) {
     const card = element("li", "result-card");
     const title = element("strong", "result-title");
     title.append(element("span", "telescope-code", telescope.code), telescope.name);
@@ -66,8 +66,8 @@ function telescopeCard(telescope, selectable) {
         element("p", "result-meta", telescope.supported_equipment.join(" · ")),
         element("p", "catalog-status", "Catalog status · " + telescope.operational_status + " · " + telescope.availability_status),
     );
-    if (selectable) {
-        card.append(promptButton("Select " + telescope.code, "Select " + telescope.code));
+    if (selectionPrompt) {
+        card.append(promptButton("Select " + telescope.code, selectionPrompt));
     }
     return card;
 }
@@ -115,7 +115,8 @@ function replyContent(result) {
         const count = data.telescopes.length;
         const defaultMessage = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
         const message = data.custom_message ? result.message : defaultMessage;
-        return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, true)) };
+        const selectionCommand = result.module === "booking" ? "Select " : "Book with ";
+        return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, selectionCommand + telescope.code)) };
     }
     if (data.suggested_slots?.length && data.target) {
         return {
@@ -128,7 +129,7 @@ function replyContent(result) {
         return { message, cards: data.targets.map(target => targetCard(target, Boolean(data.bookable))) };
     }
     if (data.telescope && data.eligible === undefined) {
-        return { message: "Telescope specifications", cards: [telescopeCard(data.telescope, false)] };
+        return { message: "Telescope specifications", cards: [telescopeCard(data.telescope)] };
     }
     return { message: result.message, cards: [] };
 }

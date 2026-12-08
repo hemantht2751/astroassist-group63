@@ -115,6 +115,32 @@ def confirmed_bookings(app):
         return db.execute("SELECT COUNT(*) FROM reservations WHERE status = 'CONFIRMED'").fetchone()[0]
 
 
+def test_catalog_booking_button_opens_targets_for_selected_telescope(chat, app):
+    original_count = confirmed_bookings(app)
+    assert chat("Show operational optical telescopes")["status"] == "COMPLETED"
+    selection = chat("Book with T03")
+    assert selection["status"] == "NEEDS_INPUT"
+    assert "Targets observable with T03" in selection["message"]
+    assert [target["id"] for target in selection["data"]["targets"]] == ["jupiter", "moon", "orion-nebula"]
+    assert "What time" in chat("Book Moon")["message"]
+    assert confirmed_bookings(app) == original_count
+
+
+@pytest.mark.parametrize("clock", ["12 am", "6 Dec 12 am", "6 Dec 12AM-1:00 AM"])
+def test_moon_booking_accepts_midnight_with_or_without_a_date(chat, clock):
+    assert chat("Book with T03")["status"] == "NEEDS_INPUT"
+    assert chat("Book Moon")["status"] == "NEEDS_INPUT"
+    time_reply = chat(clock)
+    assert time_reply["status"] == "NEEDS_INPUT"
+    assert "Enter the observer name" in time_reply["message"]
+    preview = chat("Hemanth/////")
+    assert preview["status"] == "NEEDS_CONFIRMATION"
+    draft = preview["data"]["draft"]
+    assert draft["observer_name"] == "Hemanth"
+    assert draft["start_time"] == "2026-12-06T00:00:00+05:30"
+    assert draft["end_time"] == "2026-12-06T01:00:00+05:30"
+
+
 def test_conflict_recovery_keeps_draft_and_saves_only_after_confirmation(chat, app):
     original_count = confirmed_bookings(app)
     assert chat("Book Orion Nebula")["status"] == "NEEDS_INPUT"

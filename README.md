@@ -30,6 +30,7 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | Example prompts | Expected behavior |
 | --- | --- |
 | “Show operational optical telescopes” → “Select T03” → “Show me its specifications” | Lists reflectors and refractors, then remembers the Newtonian Reflector. |
+| Ask for operational optical telescopes, click **Select T03**, then click **Book Moon**. | Opens targets observable with T03 directly. Choosing the Moon continues the same booking draft. |
 | “Can it use a Radio Receiver?” after selecting T03 | Explains the equipment incompatibility. |
 | “Is Research Telescope X available tonight at 9 PM for one hour?” → “What about at 9:30 PM?” | Rejects the maintenance overlap and passes the adjacent interval through the equipment check. |
 | “Can I observe Jupiter tonight at 11 PM for one hour?” → “When can I see it?” | Rejects the first interval and suggests 20:00–21:00 IST using the remembered target and duration. |

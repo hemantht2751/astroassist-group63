@@ -161,6 +161,28 @@ def test_gemini_starts_booking_draft(gemini_chat):
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("message", ["12 am", "6 Dec 12 am"])
+def test_gemini_booking_uses_the_users_midnight_time(gemini_chat, message):
+    client, responses, _ = gemini_chat
+    time_args = {"date": "2026-12-07", "time": "00:00"}
+    if message == "12 am":
+        time_args["duration_minutes"] = 1
+    responses.extend((
+        tool_call("book_observation", {"target": "Moon", "telescope": "T03"}),
+        tool_call("book_observation", time_args),
+        tool_call("book_observation", {"observer_name": "Hemanth/////"}),
+    ))
+    selection = client.post("/api/chat", json={"message": "Book Moon with T03"}).json
+    session_id = selection["session_id"]
+    time_reply = client.post("/api/chat", json={"message": message, "session_id": session_id}).json
+    assert "Enter the observer name" in time_reply["message"]
+    preview = client.post("/api/chat", json={"message": "Hemanth/////", "session_id": session_id}).json
+    assert preview["status"] == "NEEDS_CONFIRMATION"
+    assert preview["data"]["draft"]["start_time"] == "2026-12-06T00:00:00+05:30"
+    assert preview["data"]["draft"]["end_time"] == "2026-12-06T01:00:00+05:30"
+    assert preview["data"]["draft"]["observer_name"] == "Hemanth"
+
+
 def test_gemini_booking_conflict_stays_in_booking_context(gemini_chat):
     client, responses, requests = gemini_chat
     responses.extend((

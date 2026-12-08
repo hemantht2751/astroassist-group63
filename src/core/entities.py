@@ -11,6 +11,7 @@ MONTHS = {
         1,
     )
 }
+MONTHS.update({name[:3]: number for name, number in MONTHS.items()})
 MONTH_PATTERN = "|".join(MONTHS)
 DATE_PATTERN = re.compile(
     rf"\b(?:today|tonight|tomorrow|\d{{4}}-\d{{1,2}}-\d{{1,2}}|"
@@ -25,7 +26,7 @@ NUMBER_WORDS = dict(zip(
     range(13),
 ))
 DURATION_PATTERN = re.compile(
-    rf"(?<![\w\d.])(-?\d+(?:\.\d+)?|{'|'.join(NUMBER_WORDS)}|an?)\s*"
+    rf"(?<![\w\d.])(-?\d+(?:\.\d+)?|(?:{'|'.join(NUMBER_WORDS)}|an?)\b)\s*"
     r"(hours?|hrs?|h|minutes?|mins?|m)\b"
 )
 

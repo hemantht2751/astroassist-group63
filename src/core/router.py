@@ -16,7 +16,12 @@ from src.core.time_slots import now_local
 from src.modules.astronomy import handler as astronomy
 from src.modules.astronomy.service import find_targets, resolve_target
 from src.modules.booking import handle_booking_turn, handle_find_slots
-from src.modules.booking.service import find_booking_alternatives, list_observable_targets_with_windows
+from src.modules.booking.service import (
+    NIGHT_END_HOUR,
+    NIGHT_START_HOUR,
+    find_booking_alternatives,
+    list_observable_targets_with_windows,
+)
 from src.modules.telescopes import handler as telescopes
 from src.modules.telescopes.service import catalog
 
@@ -159,25 +164,31 @@ def _booking_time_range(text):
     return None
 
 
-def _extract_time_window(entities, day, time_range, booking_slots):
+def _extract_time_window(entities, day, time_range, booking_slots, *, night_continues):
     previous_start = booking_slots.get("start_time")
     duration = entities.get("duration_minutes", booking_slots.get("duration_minutes", 60))
     if time_range:
         first, first_minute, first_meridiem, last, last_minute, last_meridiem = time_range.groups()
         if not (first_meridiem or last_meridiem or (first_minute and last_minute)):
             raise ValueError("Give the time range with AM or PM, or use HH:MM.")
-        start = datetime.combine(day, _range_clock(first, first_minute, first_meridiem or last_meridiem), IST)
-        end = datetime.combine(day, _range_clock(last, last_minute, last_meridiem or first_meridiem), IST)
-        if end < start:
-            end += timedelta(days=1)
+        clock = _range_clock(first, first_minute, first_meridiem or last_meridiem)
+        end_clock = _range_clock(last, last_minute, last_meridiem or first_meridiem)
     else:
         clock = entities.get("time")
         if clock is None and previous_start and ({"date", "duration_minutes"} & entities.keys()):
             clock = datetime.fromisoformat(previous_start).time()
         if clock is None:
             return None, None, entities.get("duration_minutes")
-        start = datetime.combine(day, clock, IST)
+        end_clock = None
+    if night_continues and clock.hour < NIGHT_END_HOUR:
+        day += timedelta(days=1)
+    start = datetime.combine(day, clock, IST)
+    if end_clock is None:
         end = start + timedelta(minutes=duration)
+    else:
+        end = datetime.combine(day, end_clock, IST)
+        if end < start:
+            end += timedelta(days=1)
     return start.isoformat(), end.isoformat(), int((end - start).total_seconds() // 60)
 
 
@@ -264,7 +275,8 @@ def _extract_booking_inputs(connection, turn, context, booking_slots, now, time_
         telescope_id = str(telescope_id).strip()
 
     target_name = None if "target" in issues else _extract_target_for_booking(connection, text, entities, context)
-    day = entities.get("date") or date.fromisoformat(booking_slots.get("date") or now.date().isoformat())
+    saved_day = booking_slots.get("date")
+    day = entities.get("date") or (date.fromisoformat(saved_day) if saved_day else now.date())
     pending_clock = booking_slots.get("pending_clock") if "time" not in issues else None
     pending_range = booking_slots.get("pending_range") if "time" not in issues else None
     if not issues and pending_clock and "time" not in entities:
@@ -273,7 +285,10 @@ def _extract_booking_inputs(connection, turn, context, booking_slots, now, time_
     if issues:
         start_time, end_time, duration = None, None, entities.get("duration_minutes")
     else:
-        start_time, end_time, duration = _extract_time_window(entities, day, selected_range, booking_slots)
+        start_time, end_time, duration = _extract_time_window(
+            entities, day, selected_range, booking_slots,
+            night_continues=not saved_day and "date" not in entities and now.hour >= NIGHT_START_HOUR,
+        )
     observer_name = entities.get("observer_name") or _extract_observer_name(
         turn.message,
         text,
@@ -282,7 +297,7 @@ def _extract_booking_inputs(connection, turn, context, booking_slots, now, time_
         has_time_update=bool(start_time or end_time or time_range or "time" in entities or "time" in issues),
     )
     if observer_name is not None:
-        observer_name = str(observer_name).strip()
+        observer_name = str(observer_name).strip(" /")
 
     dry_run = entities.get("dry_run") or re.search(r"\b(?:simulate|simulated|dry[\s-]?run|preview)\b", text)
     incoming = {
@@ -290,7 +305,7 @@ def _extract_booking_inputs(connection, turn, context, booking_slots, now, time_
         "target_name": target_name,
         "start_time": start_time,
         "end_time": end_time,
-        "date": day.isoformat() if "date" in entities or start_time else None,
+        "date": start_time[:10] if start_time else (day.isoformat() if "date" in entities else None),
         "duration_minutes": duration,
         "pending_clock": entities["time"].isoformat() if issues and "time" in entities and not time_range else None,
         "pending_range": time_range.group() if issues and time_range and "time" not in issues else None,
@@ -403,7 +418,14 @@ def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
         arguments.get("date", ""), arguments.get("time", ""), f"{int(duration)} minutes" if duration else "",
     ))
     entities, issues = parse_slot(slot_text, now.date())
-    _, explicit_issues = parse_slot(text, now.date())
+    explicit_entities, explicit_issues = parse_slot(text, now.date())
+    if module == "booking":
+        for field in ("date", "time"):
+            if field in explicit_entities:
+                entities[field] = explicit_entities[field]
+        if "date" not in explicit_entities and TIME_PATTERN.fullmatch(text.strip(" .!?").removeprefix("at ")):
+            entities.pop("date", None)
+            entities.pop("duration_minutes", None)
     issues.update({
         field: issue for field, issue in explicit_issues.items()
         if field == "date" or field not in entities
