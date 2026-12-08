@@ -1,6 +1,6 @@
 # AstroAssist
 
-BITS Pilani AIMLCZG521 Conversational AI, Group 63. AstroAssist is an observation scheduling assistant for a simulated observatory. This increment covers the telescope catalog, equipment checks, astronomy visibility, and a conversational browser interface.
+BITS Pilani AIMLCZG521 Conversational AI, Group 63. AstroAssist is an observation scheduling assistant for a simulated observatory. This increment covers the telescope catalog, equipment checks, astronomy visibility, and booking through a browser chat.
 
 ## Run locally or in BITS Prayogshala
 
@@ -30,6 +30,7 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | Example prompts | Expected behavior |
 | --- | --- |
 | “Show operational optical telescopes” → “Select T03” → “Show me its specifications” | Lists reflectors and refractors, then remembers the Newtonian Reflector. |
+| Ask for operational optical telescopes, click **Select T03**, then click **Book Moon**. | Opens targets observable with T03 directly. Choosing the Moon continues the same booking draft. |
 | “Can it use a Radio Receiver?” after selecting T03 | Explains the equipment incompatibility. |
 | “Is Research Telescope X available tonight at 9 PM for one hour?” → “What about at 9:30 PM?” | Rejects the maintenance overlap and passes the adjacent interval through the equipment check. |
 | “Can I observe Jupiter tonight at 11 PM for one hour?” → “When can I see it?” | Rejects the first interval and suggests 20:00–21:00 IST using the remembered target and duration. |
@@ -38,8 +39,11 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | “What is M42?” or “What targets are visible tonight?” | Resolves the Orion Nebula alias or lists the visible demo targets. |
 | “What is PSR B0531+21?” → “Which telescopes can observe Crab Pulsar?” | Resolves the Crab Pulsar alias and shows radio telescopes T02 and T08. |
 | “Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?” → “When can I see it?” | Rejects a request that crosses the gap in the 6 December visibility windows and suggests 20:00–21:30 IST. |
+| “Book Orion Nebula” → “Select T05” → “8:30 PM” → “Demo Observer” | Uses a one-hour default when you give only a start time. The request conflicts with the seeded T05 reservation from 20:00 to 21:00 IST. |
+| After that conflict, ask “Any other telescope available at the same time?” → “Select T01” → “Confirm booking” | Keeps the target, interval, and observer. Shows bookable alternatives, previews the selected telescope, and saves the reservation after confirmation. Use “Discard draft” to abandon a preview. |
+| “Simulate booking Jupiter on T03 tonight at 9 PM for one hour under Demo Observer” | Checks the proposed booking and returns a simulation result without saving it. |
 
-Use **New chat** to clear the visible conversation and start a fresh session. Use **Copy transcript** to save the conversation text. The browser starts a new conversation on page reload. Server memory lasts for one app process. Flask binds conversation IDs to a signed synthetic user cookie. Booking and reservation changes are pending the M3 and M4 integration.
+Use **New chat** to clear the visible conversation and start a fresh session. Use **Copy transcript** to save the conversation text. The browser starts a new conversation on page reload. Server memory lasts for one app process. Flask binds conversation IDs to a signed synthetic user cookie. Confirmed demo reservations persist in SQLite.
 
 ## Architecture and integration
 
@@ -54,18 +58,21 @@ flowchart LR
     Router -->|Parsed intent and fields| Handlers
     Handlers --> M1[Telescope catalog and equipment rules]
     Handlers --> M2[Target catalog and visibility rules]
+    Handlers --> M3[Booking drafts and confirmation]
     Handlers -->|Successful read result| Gemini
     M1 --> DB[(SQLite)]
     M2 --> DB
+    M3 --> DB
 ```
 
 - **M1 scope** covers the Flask endpoint and browser UI plus telescope selection, specifications, search, and equipment and maintenance checks.
 - **M2 scope** covers targets and aliases, visibility, alternative times, slot parsing, and conversation context. Both chat paths reuse the same Python checks and SQLite data.
-- **M3 and M4 integration** uses the same service results and SQLite rules during booking and rescheduling. Stable keys are the existing integer telescope IDs (for example, `3` is displayed as `T03`) and text target IDs such as `jupiter`.
+- **M3 scope** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking calls the equipment and visibility services and checks reservation overlaps inside the SQLite write transaction. Reservation rows use the canonical telescope code (for example, `T03`) and target ID (for example, `jupiter`).
+- **M4 scope** covers listing, cancelling, and rescheduling saved reservations. A reschedule can reuse the M3 checks inside its own write transaction and exclude the reservation being moved from its overlap check.
 
 `POST /api/chat` takes `{"message": "..."}` plus an optional existing `session_id`. Send that ID back with the same cookie on later turns. Responses include `success`, `module`, `status`, `message`, `data`, and `session_id`. Rejections also include an `error_code`. Conversation outcomes use HTTP 200, including clarifications and expected business rejections. Malformed requests, unknown sessions, and database failures use HTTP errors.
 
-With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects one declared function with typed arguments. The backend looks up names, validates the requested interval, and runs the shared handler. Gemini can phrase a successful read result using that tool's response. Python supplies clarification and rejection messages and owns the status, structured data, and all SQLite decisions. A failed tool-selection request falls back to the rules for that turn. A failed wording request keeps the original local reply. Successful tool calls do not create bookings on this branch.
+With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects one declared function with typed arguments. The backend looks up names, validates the requested interval, and runs the shared handler. Gemini can phrase a successful telescope or astronomy result using that tool's response. Python owns booking replies and processes explicit confirmation and discard commands. A failed tool-selection request falls back to the rules for that turn. A failed wording request keeps the original local reply.
 
 Chat turn responses include `orchestration` (`gemini` or `rules`). `GET /api/health` reports the last observed Gemini status as `available` or `unavailable`, `untested` before the first model request, or `disabled` without a key. Checking health does not send a model request. A successful Gemini turn can use two API requests.
 
@@ -77,7 +84,7 @@ Inside Python, handlers receive a `ChatRequest` with the server-resolved user, i
 | `check_visibility(target_id, start_utc, end_utc, connection=db)` | Checks continuous visibility across the full requested interval. Both checks return `RuleResult.ok` and a stable error code on failure. |
 | `find_visibility_windows(target_id, Interval(start, end), connection=db)` | Returns the ordered continuous windows inside the search range. Booking can pass each candidate through its shared validator. |
 
-Use timezone-aware datetimes at the service boundary and the caller's SQLite connection for checks inside a booking transaction. `Interval.sql_bounds()` supplies the canonical UTC text format for SQL comparisons. Stored intervals are half-open, so an observation may end exactly when visibility ends, and a maintenance period may end exactly when an observation starts.
+Use timezone-aware datetimes at the service boundary and the caller's SQLite connection for checks inside a booking transaction. M1/M2 windows use `Interval.sql_bounds()` for UTC storage. Reservation rows store ISO timestamps with the IST offset, and booking compares those timestamps by instant. Intervals are half-open, so an observation may end exactly when visibility ends, and a maintenance period may end exactly when an observation starts.
 
 ## Tests and evidence
 

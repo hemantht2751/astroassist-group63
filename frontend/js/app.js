@@ -16,11 +16,11 @@ const statusLabels = {
     REJECTED: "Request rejected",
 };
 const orchestrationLabels = { gemini: "Gemini", rules: "Rules" };
-const timeFormat = new Intl.DateTimeFormat("en-GB", {
+const timeFormat = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Kolkata",
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
-    hourCycle: "h23",
+    hourCycle: "h12",
 });
 const dayFormat = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
@@ -49,13 +49,14 @@ function promptButton(label, prompt, accessibleLabel) {
 function formatWindow({ start, end }) {
     const startAt = new Date(start);
     const endAt = new Date(end);
-    const sameDay = start.slice(0, 10) === end.slice(0, 10);
-    const endDay = sameDay ? "" : dayFormat.format(endAt) + ", ";
-    return dayFormat.format(startAt) + ", " + timeFormat.format(startAt) +
+    const startDay = dayFormat.format(startAt);
+    const endDayLabel = dayFormat.format(endAt);
+    const endDay = startDay === endDayLabel ? "" : endDayLabel + ", ";
+    return startDay + ", " + timeFormat.format(startAt) +
         " – " + endDay + timeFormat.format(endAt) + " IST";
 }
 
-function telescopeCard(telescope, selectable) {
+function telescopeCard(telescope, selectionPrompt) {
     const card = element("li", "result-card");
     const title = element("strong", "result-title");
     title.append(element("span", "telescope-code", telescope.code), telescope.name);
@@ -65,17 +66,23 @@ function telescopeCard(telescope, selectable) {
         element("p", "result-meta", telescope.supported_equipment.join(" · ")),
         element("p", "catalog-status", "Catalog status · " + telescope.operational_status + " · " + telescope.availability_status),
     );
-    if (selectable) {
-        card.append(promptButton("Select " + telescope.code, "Select " + telescope.code));
+    if (selectionPrompt) {
+        card.append(promptButton("Select " + telescope.code, selectionPrompt));
     }
     return card;
 }
 
-function targetCard(target) {
+function targetCard(target, bookable = false) {
     const card = element("li", "result-card");
     card.append(element("strong", "result-title", target.name));
-    for (const window of target.windows) {
+    if (target.category) {
+        card.append(element("p", "result-meta", target.category));
+    }
+    for (const window of target.windows || []) {
         card.append(element("p", "result-meta", formatWindow(window)));
+    }
+    if (bookable) {
+        card.append(promptButton("Book " + target.name, "Book " + target.name));
     }
     return card;
 }
@@ -96,10 +103,20 @@ function slotCard(target, slot) {
 
 function replyContent(result) {
     const data = result.data || {};
+    if (result.status === "NEEDS_CONFIRMATION" && data.draft) {
+        const review = element("li", "result-card booking-review");
+        review.append(
+            promptButton("Confirm booking", "Confirm booking"),
+            promptButton("Discard draft", "Discard draft"),
+        );
+        return { message: result.message, cards: [review] };
+    }
     if (data.telescopes?.length) {
         const count = data.telescopes.length;
-        const message = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
-        return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, true)) };
+        const defaultMessage = count === 1 ? "1 telescope matches your search." : count + " telescopes match your search.";
+        const message = data.custom_message ? result.message : defaultMessage;
+        const selectionCommand = result.module === "booking" ? "Select " : "Book with ";
+        return { message, cards: data.telescopes.map(telescope => telescopeCard(telescope, selectionCommand + telescope.code)) };
     }
     if (data.suggested_slots?.length && data.target) {
         return {
@@ -108,16 +125,40 @@ function replyContent(result) {
         };
     }
     if (data.targets?.length) {
-        return { message: "Visible targets in the demo.", cards: data.targets.map(targetCard) };
+        const message = data.custom_message ? result.message : "Visible targets in the demo.";
+        return { message, cards: data.targets.map(target => targetCard(target, Boolean(data.bookable))) };
     }
     if (data.telescope && data.eligible === undefined) {
-        return { message: "Telescope specifications", cards: [telescopeCard(data.telescope, false)] };
+        return { message: "Telescope specifications", cards: [telescopeCard(data.telescope)] };
     }
     return { message: result.message, cards: [] };
 }
 
+function showLoadingBubble() {
+    removeLoadingBubble();
+    const entry = element("article", "chat-turn chat-turn-loading");
+    entry.setAttribute("aria-label", "AstroAssist is thinking");
+    const heading = element("div", "turn-heading");
+    heading.append(element("strong", "", "AstroAssist"));
+    const dots = element("div", "typing-indicator");
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(element("span"), element("span"), element("span"));
+    entry.append(heading, dots);
+    starter.hidden = true;
+    log.hidden = false;
+    log.append(entry);
+    log.scrollTop = log.scrollHeight;
+}
+
+function removeLoadingBubble() {
+    log.querySelector(".chat-turn-loading")?.remove();
+}
+
 function showTurn(speaker, message, { label, tone, simulated, orchestration, cards = [], original = message } = {}) {
     const isUser = speaker === "You";
+    if (isUser) {
+        for (const button of log.querySelectorAll(".booking-review button")) button.disabled = true;
+    }
     const entry = element("article", isUser ? "chat-turn chat-turn-user" : "chat-turn");
     const heading = element("div", "turn-heading");
     heading.append(element("strong", "", speaker));
@@ -197,9 +238,11 @@ async function submitMessage(message) {
     send.disabled = true;
     newChat.disabled = true;
     feedback.textContent = "Checking…";
+    showLoadingBubble();
     try {
         await sendMessage(message);
     } catch {
+        removeLoadingBubble();
         showTurn("AstroAssist", "The chat request failed. Please try again.", {
             label: "Connection error",
             tone: "rejected",
@@ -209,6 +252,7 @@ async function submitMessage(message) {
             input.focus({ preventScroll: true });
         }
     } finally {
+        removeLoadingBubble();
         send.disabled = false;
         newChat.disabled = false;
         feedback.textContent = "";
