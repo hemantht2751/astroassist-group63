@@ -134,6 +134,26 @@ function replyContent(result) {
     return { message: result.message, cards: [] };
 }
 
+function showLoadingBubble() {
+    removeLoadingBubble();
+    const entry = element("article", "chat-turn chat-turn-loading");
+    entry.setAttribute("aria-label", "AstroAssist is thinking");
+    const heading = element("div", "turn-heading");
+    heading.append(element("strong", "", "AstroAssist"));
+    const dots = element("div", "typing-indicator");
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(element("span"), element("span"), element("span"));
+    entry.append(heading, dots);
+    starter.hidden = true;
+    log.hidden = false;
+    log.append(entry);
+    log.scrollTop = log.scrollHeight;
+}
+
+function removeLoadingBubble() {
+    log.querySelector(".chat-turn-loading")?.remove();
+}
+
 function showTurn(speaker, message, { label, tone, simulated, orchestration, cards = [], original = message } = {}) {
     const isUser = speaker === "You";
     if (isUser) {
@@ -218,9 +238,11 @@ async function submitMessage(message) {
     send.disabled = true;
     newChat.disabled = true;
     feedback.textContent = "Checking…";
+    showLoadingBubble();
     try {
         await sendMessage(message);
     } catch {
+        removeLoadingBubble();
         showTurn("AstroAssist", "The chat request failed. Please try again.", {
             label: "Connection error",
             tone: "rejected",
@@ -230,6 +252,7 @@ async function submitMessage(message) {
             input.focus({ preventScroll: true });
         }
     } finally {
+        removeLoadingBubble();
         send.disabled = false;
         newChat.disabled = false;
         feedback.textContent = "";
