@@ -2,9 +2,9 @@ import re
 from datetime import datetime, timedelta
 
 from src.core.contracts import ChatResult
-from src.core.entities import DATE_PATTERN, DURATION_PATTERN, TIME_PATTERN, parse_slot
+from src.core.entities import DATE_PATTERN, DURATION_PATTERN, TIME_PATTERN, find_time_range, parse_slot, time_range_clocks
 from src.core.time_slots import Interval, local_datetime, window_text
-from src.modules.booking.service import NIGHT_END_HOUR
+from src.modules.booking.service import NIGHT_END_HOUR, find_available_slots
 from src.modules.reservations import service
 
 
@@ -20,6 +20,10 @@ CONTROLS = {
     "confirm reschedule": "CONFIRM_RESCHEDULE",
     "discard reservation change": "DISCARD_RESERVATION_CHANGE",
 }
+
+
+def reschedule_active(context):
+    return context.get("reservation_change", {}).get("intent") == "RESCHEDULE_RESERVATION"
 
 
 def detect_intent(text, context):
@@ -42,8 +46,9 @@ def detect_intent(text, context):
         return "VIEW_RESERVATION"
     if LIST_REQUEST.search(text):
         return "LIST_RESERVATIONS"
-    if change.get("intent") == "RESCHEDULE_RESERVATION" and not NEW_REQUEST.search(text):
-        if FOLLOW_UP.match(text) or any(pattern.search(text) for pattern in (DATE_PATTERN, TIME_PATTERN, DURATION_PATTERN)):
+    if reschedule_active(context) and not NEW_REQUEST.search(text):
+        has_slot = any(pattern.search(text) for pattern in (DATE_PATTERN, TIME_PATTERN, DURATION_PATTERN))
+        if FOLLOW_UP.match(text) or has_slot or find_time_range(text):
             return "RESCHEDULE_RESERVATION"
     return None
 
@@ -60,7 +65,18 @@ def reject(issue):
 def move_fields(change, text, now):
     fields = change.get("fields", {}).copy()
     unresolved = change.get("issues", {}).copy()
-    entities, issues = parse_slot(BOOKING_ID.sub("", text), now.date())
+    slot_text = BOOKING_ID.sub("", text)
+    entities, issues = parse_slot(slot_text, now.date())
+    if time_range := find_time_range(slot_text):
+        try:
+            start_clock, end_clock = time_range_clocks(time_range)
+        except ValueError as error:
+            issues["time"] = str(error)
+        else:
+            start_minutes = start_clock.hour * 60 + start_clock.minute
+            end_minutes = end_clock.hour * 60 + end_clock.minute
+            entities.update(time=start_clock, duration_minutes=(end_minutes - start_minutes) % (24 * 60))
+            issues.pop("time", None)
     if "date" in entities:
         fields["tonight"] = bool(re.search(r"\btonight\b", text))
         if fields["tonight"]:
@@ -80,7 +96,7 @@ def preview_move(connection, context, change, now):
     if issues:
         return reply("NEEDS_INPUT", next(iter(issues.values())))
     if not fields:
-        return reply("NEEDS_INPUT", "What is the new start time? Try 8:30 PM or 6 Dec at 12 AM.")
+        return reply("NEEDS_INPUT", "What is the new start time or range? Try 8:30 PM or 8 PM–9 PM.")
 
     old_start = datetime.fromisoformat(original["start_time"])
     old_end = datetime.fromisoformat(original["end_time"])
@@ -110,8 +126,45 @@ def preview_move(connection, context, change, now):
                  reservation=original, proposed=proposed, action="reschedule")
 
 
+def reschedule_slots(connection, user_id, change, text, now):
+    original = change.get("original")
+    if original is None:
+        return reply("NEEDS_INPUT", "Choose which reservation to reschedule first.")
+    reservation = service.get_reservation(connection, user_id, original["booking_id"])
+    if issue := service.change_issue(reservation, now):
+        return reject(issue)
+
+    filters, issues = parse_slot(text, now.date())
+    if issues:
+        return reply("NEEDS_INPUT", next(iter(issues.values())))
+    start = datetime.fromisoformat(reservation["start_time"])
+    end = datetime.fromisoformat(reservation["end_time"])
+    night = filters.get("date", start.date() - timedelta(days=start.hour < NIGHT_END_HOUR))
+    minutes = filters.get("duration_minutes", (end - start).total_seconds() / 60)
+    result = find_available_slots(
+        reservation["telescope_id"], night.isoformat(), minutes / 60,
+        target_name=reservation["target_id"], equipment=reservation["equipment"],
+    )
+    if result["status"] == "REJECTED":
+        return reject((result["code"], result["message"]))
+
+    slots = result["available_slots"]
+    label = f"{minutes:g}-minute slots for {reservation['target_name']} on {reservation['telescope_id']}"
+    if slots:
+        windows = [
+            window_text(Interval(datetime.fromisoformat(slot["start_time"]), datetime.fromisoformat(slot["end_time"])))
+            for slot in slots
+        ]
+        message = f"Available {label}: {', '.join(windows)}. Tell me the new start time to review the move."
+    else:
+        message = f"No open {label} on the observing night of {night:%d %b}."
+    return reply("COMPLETED", message, telescope_id=reservation["telescope_id"], available_slots=slots)
+
+
 def handle(connection, user_id, intent, text, context, now):
     change = context.get("reservation_change", {})
+    if intent == "FIND_RESCHEDULE_SLOTS":
+        return reschedule_slots(connection, user_id, change, text, now)
     if intent == "DISCARD_RESERVATION_CHANGE":
         context.pop("reservation_change", None)
         return reply("COMPLETED", "Reservation change discarded.")

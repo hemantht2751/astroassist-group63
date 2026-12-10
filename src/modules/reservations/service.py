@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 from src.core.database import get_db_connection
@@ -7,25 +8,31 @@ from src.modules.booking.service import validate_reservation_slot
 OWNED_RESERVATIONS = """
     SELECT r.booking_id, r.telescope_id, r.target_id,
            COALESCE(t.name, r.target_id) AS target_name, r.observer_name,
-           r.start_time, r.end_time, r.status
+           r.start_time, r.end_time, r.status, r.equipment
     FROM reservations r
     LEFT JOIN astronomical_objects t ON t.id = r.target_id
     WHERE r.owner_id = ?
 """
 
 
-def migrate_reservation_ownership():
+def migrate_reservations():
     with get_db_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(reservations)")}
         if "owner_id" not in columns:
             connection.execute("ALTER TABLE reservations ADD COLUMN owner_id TEXT")
+        if "equipment" not in columns:
+            connection.execute("ALTER TABLE reservations ADD COLUMN equipment TEXT NOT NULL DEFAULT '[]'")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_reservations_owner ON reservations (owner_id)")
+
+
+def reservation_data(row):
+    return {**row, "equipment": json.loads(row["equipment"])}
 
 
 def list_reservations(connection, owner_id):
     return [
-        dict(row) for row in connection.execute(
+        reservation_data(row) for row in connection.execute(
             OWNED_RESERVATIONS + " ORDER BY julianday(r.start_time), r.booking_id", (owner_id,),
         )
     ]
@@ -33,7 +40,7 @@ def list_reservations(connection, owner_id):
 
 def get_reservation(connection, owner_id, booking_id):
     row = connection.execute(OWNED_RESERVATIONS + " AND r.booking_id = ?", (owner_id, booking_id)).fetchone()
-    return dict(row) if row else None
+    return reservation_data(row) if row else None
 
 
 def change_issue(reservation, now):
@@ -50,7 +57,7 @@ def change_issue(reservation, now):
 def validate_move(connection, reservation, start_time, end_time):
     return validate_reservation_slot(
         connection, reservation["telescope_id"], reservation["target_id"], start_time, end_time,
-        exclude_booking_id=reservation["booking_id"],
+        equipment=reservation["equipment"], exclude_booking_id=reservation["booking_id"],
     )
 
 

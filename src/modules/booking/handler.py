@@ -39,11 +39,13 @@ def _targets_menu_lines(telescope_id: Optional[str] = None) -> str:
     return "\n".join(f"- {it['name']} ({it['category']}): {it['window']}" for it in items)
 
 
-def _compatible_telescopes_prompt(target_name: str) -> str:
-    compat = service.list_compatible_telescopes(target_name)
+def _compatible_telescopes_prompt(target_name: str, equipment) -> str:
+    compat = service.list_compatible_telescopes(target_name, equipment=equipment)
     scopes = compat.get("telescopes", [])
     category = compat.get("category", "")
     if not scopes:
+        if equipment:
+            return f"No operational telescope matches {target_name} and {', '.join(equipment)}. Try different equipment."
         return f"Which telescope would you like to book for {target_name} (e.g., T01, T03, T07)?"
     options = "; ".join(f"{s['code']} {s['name']} ({s['type']})" for s in scopes[:5])
     cat_label = f" ({category})" if category else ""
@@ -59,7 +61,7 @@ def _prompt_for_missing(missing: List[str], session_slots: Dict[str, Any]) -> st
     if first == "telescope_id":
         target = session_slots.get("target_name")
         if target:
-            return _compatible_telescopes_prompt(str(target))
+            return _compatible_telescopes_prompt(str(target), session_slots.get("equipment", ()))
         return "Which telescope would you like to book (e.g., T01, T03, T07)?"
     if first == "start_time":
         target = service.resolve_target_display_name(str(session_slots.get("target_name") or "")) or "this target"
@@ -87,6 +89,7 @@ def handle_find_slots(
     duration_hours: float = 2.0,
     *,
     target_name: Optional[str] = None,
+    equipment=(),
 ) -> Dict[str, Any]:
     """Handler for available-slot search queries."""
     if not telescope_id:
@@ -95,7 +98,7 @@ def handle_find_slots(
             "missing_slots": ["telescope_id"],
             "message": "Please specify a telescope ID to search available slots.",
         }
-    return service.find_available_slots(telescope_id, date_str, duration_hours, target_name=target_name)
+    return service.find_available_slots(telescope_id, date_str, duration_hours, target_name=target_name, equipment=equipment)
 
 
 def handle_booking_turn(
@@ -137,15 +140,17 @@ def handle_booking_turn(
         if bad_slot:
             return bad_slot
 
-    for key in (*REQUIRED_SLOTS, "date", "duration_minutes", "notes", "dry_run"):
+    for key in (*REQUIRED_SLOTS, "date", "observing_night", "duration_minutes", "equipment", "notes", "dry_run"):
         val = cleaned_incoming.get(key)
         if val is not None and (not isinstance(val, str) or val.strip()):
             session_slots[key] = val.strip() if isinstance(val, str) else val
 
+    equipment = session_slots.get("equipment", ())
     if session_slots.get("telescope_id"):
         mismatch = service.check_telescope_compatibility(
             str(session_slots["telescope_id"]),
             str(session_slots.get("target_name") or ""),
+            equipment=equipment,
         )
         if mismatch:
             session_slots.pop("telescope_id", None)
@@ -189,7 +194,7 @@ def handle_booking_turn(
                 )
         elif missing[0] == "telescope_id":
             if session_slots.get("target_name"):
-                compat = service.list_compatible_telescopes(str(session_slots["target_name"]))
+                compat = service.list_compatible_telescopes(str(session_slots["target_name"]), equipment=equipment)
                 scopes = compat.get("telescopes", [])
                 if scopes:
                     cat_label = f" ({compat['category']})" if compat.get("category") else ""
@@ -214,6 +219,7 @@ def handle_booking_turn(
         notes=session_slots.get("notes", ""),
         dry_run=simulate or not confirm,
         owner_id=owner_id,
+        equipment=equipment,
     )
 
     if result.get("status") == "SIMULATED" and not simulate:

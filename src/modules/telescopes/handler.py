@@ -41,8 +41,12 @@ def describe(telescope):
     )
 
 
+def equipment_names(telescopes):
+    return sorted({value for telescope in telescopes for value in telescope["supported_equipment"]})
+
+
 def criteria(message, telescopes, target):
-    known_equipment = sorted({value for telescope in telescopes for value in telescope["supported_equipment"]})
+    known_equipment = equipment_names(telescopes)
     categories = sorted({value for telescope in telescopes for value in telescope["supported_targets"]})
     found = extract_entities(message, {
         "equipment": known_equipment, "category": categories, "type": TELESCOPE_TYPES,
@@ -73,7 +77,7 @@ def criteria(message, telescopes, target):
 
 def structured_criteria(filters, telescopes, target):
     equipment = tuple(filters.get("equipment", ()))
-    known_equipment = {name.casefold() for telescope in telescopes for name in telescope["supported_equipment"]}
+    known_equipment = {name.casefold() for name in equipment_names(telescopes)}
     if any(item.strip().casefold() not in known_equipment for item in equipment):
         raise ValueError(EQUIPMENT_PROMPT)
     category = target["category"] if target else filters.get("target_category")
