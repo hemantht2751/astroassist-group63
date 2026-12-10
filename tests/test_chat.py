@@ -49,9 +49,9 @@ def test_s2_reject_partial_window_then_offer_alternative_using_context(chat):
     assert alternative["status"] == "COMPLETED"
     assert alternative["data"]["target"]["name"] == "Jupiter"
     assert "60 minutes" in alternative["message"]
-    assert alternative["data"]["windows"][0]["start"] == "2026-12-05T20:00:00+05:30"
+    assert alternative["data"]["windows"][0]["start"] == "2026-12-11T20:00:00+05:30"
     assert alternative["data"]["suggested_slots"] == [
-        {"start": "2026-12-05T20:00:00+05:30", "end": "2026-12-05T21:00:00+05:30"}
+        {"start": "2026-12-11T20:00:00+05:30", "end": "2026-12-11T21:00:00+05:30"}
     ]
 
 
@@ -76,8 +76,8 @@ def test_radio_visibility_starts_on_second_demo_night(chat):
     tomorrow = chat("Can I see Crab Pulsar tomorrow at 9 PM for one hour?")
     assert tomorrow["status"] == "COMPLETED"
     assert tomorrow["data"]["observation"] == {
-        "start": "2026-12-06T21:00:00+05:30",
-        "end": "2026-12-06T22:00:00+05:30",
+        "start": "2026-12-12T21:00:00+05:30",
+        "end": "2026-12-12T22:00:00+05:30",
     }
 
 
@@ -88,23 +88,23 @@ def test_radio_visibility_gap_offers_a_continuous_alternative(chat):
     assert alternative["status"] == "COMPLETED"
     assert alternative["data"]["target"]["id"] == "crab-pulsar"
     assert alternative["data"]["suggested_slots"] == [
-        {"start": "2026-12-06T20:00:00+05:30", "end": "2026-12-06T21:30:00+05:30"}
+        {"start": "2026-12-12T20:00:00+05:30", "end": "2026-12-12T21:30:00+05:30"}
     ]
 
 
 def test_cross_midnight_and_explicit_target_changes(chat):
     result = chat("Can I observe Luna tonight at 11:45 PM for an hour?")
     assert result["status"] == "COMPLETED"
-    assert result["data"]["observation"]["end"] == "2026-12-06T00:45:00+05:30"
+    assert result["data"]["observation"]["end"] == "2026-12-12T00:45:00+05:30"
     midnight = chat("Can I see Moon tonight at midnight for an hour?")
-    assert midnight["data"]["observation"]["start"] == "2026-12-06T00:00:00+05:30"
+    assert midnight["data"]["observation"]["start"] == "2026-12-12T00:00:00+05:30"
     assert chat("Can I see Jupiter tonight at 10:30 PM for an hour?")["error_code"] == "TARGET_NOT_VISIBLE"
 
 
 def test_invalid_date_recovers_using_existing_time_and_duration(chat):
-    invalid = chat("Can I observe Jupiter on 05/12 at 9 PM for one hour?")
+    invalid = chat("Can I observe Jupiter on 11/12 at 9 PM for one hour?")
     assert invalid["status"] == "NEEDS_INPUT"
-    corrected = chat("December 5")
+    corrected = chat("December 11")
     assert corrected["status"] == "COMPLETED"
     assert corrected["data"]["visible"] is True
 

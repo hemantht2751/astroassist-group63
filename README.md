@@ -25,7 +25,7 @@ Google lists free standard input and output for this model, with project-specifi
 
 ## Try the demo
 
-The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat use that observatory timezone. The location labels in the original telescope catalog are sample metadata. The Phase I visibility windows and maintenance hours use one simulated observatory clock.
+The demo clock is **11 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat use that observatory timezone. The location labels in the original telescope catalog are sample metadata. The Phase I visibility windows and maintenance hours use one simulated observatory clock.
 
 | Example prompts | Expected behavior |
 | --- | --- |
@@ -34,15 +34,15 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | “Can it use a Radio Receiver?” after selecting T03 | Explains the equipment incompatibility. |
 | “Is Research Telescope X available tonight at 9 PM for one hour?” → “What about at 9:30 PM?” | Rejects the maintenance overlap and passes the adjacent interval through the equipment check. |
 | “Can I observe Jupiter tonight at 11 PM for one hour?” → “When can I see it?” | Rejects the first interval and suggests 20:00–21:00 IST using the remembered target and duration. |
-| “Can I observe Moon tonight at 11:45 PM for one hour?” | Validates the full interval from 5 Dec 23:45 to 6 Dec 00:45 IST. |
-| “Can I observe Jupiter on 05/12 at 9 PM for one hour?” → “December 5” | Requests an unambiguous date, then uses the time and duration already supplied. |
+| “Can I observe Moon tonight at 11:45 PM for one hour?” | Validates the full interval from 11 Dec 23:45 to 12 Dec 00:45 IST. |
+| “Can I observe Jupiter on 11/12 at 9 PM for one hour?” → “December 11” | Requests an unambiguous date, then uses the time and duration already supplied. |
 | “What is M42?” or “What targets are visible tonight?” | Resolves the Orion Nebula alias or lists the visible demo targets. |
 | “What is PSR B0531+21?” → “Which telescopes can observe Crab Pulsar?” | Resolves the Crab Pulsar alias and shows radio telescopes T02 and T08. |
-| “Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?” → “When can I see it?” | Rejects a request that crosses the gap in the 6 December visibility windows and suggests 20:00–21:30 IST. |
-| “Book Crab Pulsar on T08” → “6:30 PM” | Uses the target's next observing night, 6 December, and prepares a one-hour slot. An explicit date takes precedence. |
+| “Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?” → “When can I see it?” | Rejects a request that crosses the gap in the 12 December visibility windows and suggests 20:00–21:30 IST. |
+| “Book Crab Pulsar on T08” → “6:30 PM” | Uses the target's next observing night, 12 December, and prepares a one-hour slot. An explicit date takes precedence. |
 | “Book Orion Nebula” → “Select T05” → “8:30 PM” → “Demo Observer” | Uses a one-hour default when you give only a start time. The request conflicts with the seeded T05 reservation from 20:00 to 21:00 IST. |
 | “Book Jupiter on T03 at 9 PM with Radio Receiver” → “Use CCD Camera instead” | Rejects the unsupported accessory, then shows compatible telescope choices for the corrected equipment. |
-| “Book Moon on T03” → “Tonight” → “12 AM” | Treats midnight as the start of 6 December and keeps that date in the draft. |
+| “Book Moon on T03” → “Tonight” → “12 AM” | Treats midnight as the start of 12 December and keeps that date in the draft. |
 | After that conflict, ask “Any other telescope available at the same time?” → “Select T01” → “Confirm booking” | Keeps the target, interval, and observer. Shows bookable alternatives, previews the selected telescope, and saves the reservation after confirmation. Use “Discard draft” to abandon a preview. |
 | “Simulate booking Jupiter on T03 tonight at 9 PM for one hour under Demo Observer” | Checks the proposed booking and returns a simulation result without saving it. |
 | “Book Jupiter on T03 at 8 PM under Demo Observer” → **Confirm booking** → **My bookings** | Saves an owned reservation and shows it with its ID, time, and status. You can open it with “View reservation” followed by the ID. |

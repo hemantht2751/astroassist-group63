@@ -10,7 +10,7 @@ def app(tmp_path):
     return create_app({
         "TESTING": True,
         "DATABASE": str(tmp_path / "astroassist.db"),
-        "CLOCK": lambda: datetime(2026, 12, 5, 12, 30, tzinfo=UTC),
+        "CLOCK": lambda: datetime(2026, 12, 11, 12, 30, tzinfo=UTC),
     })
 
 

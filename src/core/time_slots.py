@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from flask import current_app
 
 
-DEMO_DATE = date(2026, 12, 5)
+DEMO_DATE = date(2026, 12, 11)
 
 
 @dataclass(frozen=True)

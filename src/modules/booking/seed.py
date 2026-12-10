@@ -33,6 +33,18 @@ def seed_reservations() -> None:
             LEGACY_DEMO_ROWS,
         )
         for booking_id, telescope, target, day, start, end in demo_slots:
+            start_iso = datetime.combine(day, start, IST).isoformat()
+            end_iso = datetime.combine(day, end, IST).isoformat()
+            # Refresh only the app's known synthetic rows so persistent databases
+            # follow DEMO_DATE without moving observer-created reservations.
+            conn.execute(
+                """
+                DELETE FROM reservations
+                WHERE booking_id = ? AND telescope_id = ? AND target_id = ?
+                  AND notes = 'Synthetic booking for conflict demonstrations'
+                """,
+                (booking_id, telescope, target),
+            )
             conn.execute(
                 """
                 INSERT OR IGNORE INTO reservations
@@ -47,8 +59,8 @@ def seed_reservations() -> None:
                 """,
                 {
                     "id": booking_id, "telescope": telescope, "legacy_telescope": f"TEL-{telescope[1:]}", "target": target,
-                    "start": datetime.combine(day, start, IST).isoformat(),
-                    "end": datetime.combine(day, end, IST).isoformat(),
+                    "start": start_iso,
+                    "end": end_iso,
                     "created": datetime.combine(DEMO_DATE, time(18), IST).isoformat(),
                 },
             )

@@ -96,7 +96,7 @@ def preview_move(connection, context, change, now):
     if issues:
         return reply("NEEDS_INPUT", next(iter(issues.values())))
     if not fields:
-        return reply("NEEDS_INPUT", "What is the new start time or range? Try 8:30 PM or 8 PM–9 PM.")
+        return reply("NEEDS_INPUT", "What is the new start time or range? Try 8:30 PM, 8 PM–9 PM, or 12 Dec at 12 AM.")
 
     old_start = datetime.fromisoformat(original["start_time"])
     old_end = datetime.fromisoformat(original["end_time"])

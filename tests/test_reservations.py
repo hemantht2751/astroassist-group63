@@ -27,7 +27,7 @@ def book(send, time="8 PM", telescope="T03"):
 
 
 def time_at(clock_time):
-    return f"2026-12-05T{clock_time}:00+05:30"
+    return f"2026-12-11T{clock_time}:00+05:30"
 
 
 def test_owned_booking_survives_new_chat_and_restart_and_is_private(app, client):
@@ -113,10 +113,10 @@ def test_reschedule_range_can_cross_midnight(chat):
     assert booking["status"] == "NEEDS_CONFIRMATION"
     booking_id = chat("Confirm booking")["data"]["reservation"]["booking_id"]
 
-    preview = chat(f"Reschedule {booking_id} to 2026-12-05 23:45-01:00")
+    preview = chat(f"Reschedule {booking_id} to 2026-12-11 23:45-01:00")
     assert preview["status"] == "NEEDS_CONFIRMATION"
     assert preview["data"]["proposed"] == {
-        "start_time": time_at("23:45"), "end_time": "2026-12-06T01:00:00+05:30",
+        "start_time": time_at("23:45"), "end_time": "2026-12-12T01:00:00+05:30",
     }
 
 

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+from src.core.time_slots import DEMO_DATE
 from src.modules.booking import service
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -85,7 +86,7 @@ def _prompt_for_missing(missing: List[str], session_slots: Dict[str, Any]) -> st
 
 def handle_find_slots(
     telescope_id: str,
-    date_str: str = "2026-12-05",
+    date_str: str = DEMO_DATE.isoformat(),
     duration_hours: float = 2.0,
     *,
     target_name: Optional[str] = None,

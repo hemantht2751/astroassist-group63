@@ -126,7 +126,7 @@ def test_catalog_booking_button_opens_targets_for_selected_telescope(chat, app):
     assert confirmed_bookings(app) == original_count
 
 
-@pytest.mark.parametrize("clock", ["12 am", "6 Dec 12 am", "6 Dec 12AM-1:00 AM"])
+@pytest.mark.parametrize("clock", ["12 am", "12 Dec 12 am", "12 Dec 12AM-1:00 AM"])
 def test_moon_booking_accepts_midnight_with_or_without_a_date(chat, clock):
     assert chat("Book with T03")["status"] == "NEEDS_INPUT"
     assert chat("Book Moon")["status"] == "NEEDS_INPUT"
@@ -137,27 +137,27 @@ def test_moon_booking_accepts_midnight_with_or_without_a_date(chat, clock):
     assert preview["status"] == "NEEDS_CONFIRMATION"
     draft = preview["data"]["draft"]
     assert draft["observer_name"] == "Hemanth"
-    assert draft["start_time"] == "2026-12-06T00:00:00+05:30"
-    assert draft["end_time"] == "2026-12-06T01:00:00+05:30"
+    assert draft["start_time"] == "2026-12-12T00:00:00+05:30"
+    assert draft["end_time"] == "2026-12-12T01:00:00+05:30"
 
 
 def test_booking_remembers_tonight_across_midnight_and_duration_edits(chat):
     assert chat("Book Moon on T03")["status"] == "NEEDS_INPUT"
-    assert chat("5 Dec")["status"] == "NEEDS_INPUT"
+    assert chat("11 Dec")["status"] == "NEEDS_INPUT"
     assert chat("12 AM")["error_code"] == "PAST_TIME_SLOT"
     assert chat("Tonight")["status"] == "NEEDS_INPUT"
     assert "Enter the observer name" in chat("12 AM")["message"]
     assert "Enter the observer name" in chat("For 30 minutes")["message"]
 
     draft = chat("Demo Observer")["data"]["draft"]
-    assert draft["start_time"] == "2026-12-06T00:00:00+05:30"
-    assert draft["end_time"] == "2026-12-06T00:30:00+05:30"
+    assert draft["start_time"] == "2026-12-12T00:00:00+05:30"
+    assert draft["end_time"] == "2026-12-12T00:30:00+05:30"
 
 
 def test_booking_time_defaults_to_the_targets_next_observing_night(chat):
     assert chat("Book with T08")["status"] == "NEEDS_INPUT"
     prompt = chat("Book Crab Pulsar")
-    assert "6 Dec" in prompt["message"]
+    assert "12 Dec" in prompt["message"]
 
     assert chat("7pm")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
     assert chat("6pm")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
@@ -165,15 +165,15 @@ def test_booking_time_defaults_to_the_targets_next_observing_night(chat):
 
     draft = chat("Demo Observer")["data"]["draft"]
     assert draft["telescope_id"] == "T08"
-    assert draft["start_time"] == "2026-12-06T18:30:00+05:30"
-    assert draft["end_time"] == "2026-12-06T19:30:00+05:30"
+    assert draft["start_time"] == "2026-12-12T18:30:00+05:30"
+    assert draft["end_time"] == "2026-12-12T19:30:00+05:30"
 
 
 def test_booking_does_not_change_an_explicit_date_to_the_next_observing_night(chat):
     assert chat("Book Crab Pulsar on T08")["status"] == "NEEDS_INPUT"
-    assert chat("5 Dec")["status"] == "NEEDS_INPUT"
+    assert chat("11 Dec")["status"] == "NEEDS_INPUT"
     assert chat("6:30 PM")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
-    assert "Enter the observer name" in chat("6 Dec at 6:30 PM")["message"]
+    assert "Enter the observer name" in chat("12 Dec at 6:30 PM")["message"]
 
 
 def test_booking_rejects_incompatible_equipment_and_keeps_corrected_requirements(chat, app):
@@ -236,8 +236,8 @@ def test_conflict_recovery_keeps_draft_and_saves_only_after_confirmation(chat, a
     draft = preview["data"]["draft"]
     assert draft["target_id"] == "orion-nebula"
     assert draft["observer_name"] == "Demo Observer"
-    assert draft["start_time"] == "2026-12-05T20:30:00+05:30"
-    assert draft["end_time"] == "2026-12-05T21:30:00+05:30"
+    assert draft["start_time"] == "2026-12-11T20:30:00+05:30"
+    assert draft["end_time"] == "2026-12-11T21:30:00+05:30"
     assert confirmed_bookings(app) == original_count
 
     saved = chat("Confirm booking")
@@ -249,8 +249,8 @@ def test_conflict_recovery_keeps_draft_and_saves_only_after_confirmation(chat, a
 
 
 @pytest.mark.parametrize(("invalid", "correction"), [
-    ("on 05/12 at 9 PM for one hour", "2026-12-05"),
-    ("on 2026-13-40 at 9 PM for one hour", "2026-12-05"),
+    ("on 11/12 at 9 PM for one hour", "2026-12-11"),
+    ("on 2026-13-40 at 9 PM for one hour", "2026-12-11"),
     ("tonight from 9 PM to 25:00", "9 PM"),
     ("tonight at 9 PM for zero minutes", "one hour"),
 ])
@@ -263,17 +263,17 @@ def test_booking_clarifies_invalid_input_and_retains_other_details(chat, app, in
     assert reviewed["status"] == "NEEDS_CONFIRMATION"
     draft = reviewed["data"]["draft"]
     assert (draft["telescope_id"], draft["target_id"], draft["observer_name"]) == ("T03", "jupiter", "Demo Observer")
-    assert draft["start_time"] == "2026-12-05T21:00:00+05:30"
-    assert draft["end_time"] == "2026-12-05T22:00:00+05:30"
+    assert draft["start_time"] == "2026-12-11T21:00:00+05:30"
+    assert draft["end_time"] == "2026-12-11T22:00:00+05:30"
     assert confirmed_bookings(app) == original_count
 
 
 def test_iso_booking_rechecks_conflicts_at_confirmation(chat, app):
-    preview = chat("Book Jupiter on T03 on 2026-12-05 at 9 PM for one hour under Demo Observer")
+    preview = chat("Book Jupiter on T03 on 2026-12-11 at 9 PM for one hour under Demo Observer")
     assert preview["status"] == "NEEDS_CONFIRMATION"
     with app.app_context():
         rival = create_reservation(
-            "T03", "Jupiter", "2026-12-05T21:00:00+05:30", "2026-12-05T22:00:00+05:30", "Other Observer",
+            "T03", "Jupiter", "2026-12-11T21:00:00+05:30", "2026-12-11T22:00:00+05:30", "Other Observer",
         )
     assert rival["status"] == "COMPLETED"
     original_count = confirmed_bookings(app)
@@ -289,7 +289,7 @@ def test_booking_creation_enforces_shared_equipment_and_visibility_rules(app, te
     original_count = confirmed_bookings(app)
     with app.app_context():
         result = create_reservation(
-            telescope, target, "2026-12-05T21:00:00+05:30", "2026-12-05T22:00:00+05:30", "Demo Observer",
+            telescope, target, "2026-12-11T21:00:00+05:30", "2026-12-11T22:00:00+05:30", "Demo Observer",
         )
     assert result["code"] == code
     assert confirmed_bookings(app) == original_count
@@ -297,15 +297,15 @@ def test_booking_creation_enforces_shared_equipment_and_visibility_rules(app, te
 
 def test_target_slot_search_excludes_maintenance_and_reservations(app):
     with app.app_context():
-        scope = find_available_slots("T10", "2026-12-05", 1.0, target_name="Jupiter")
+        scope = find_available_slots("T10", "2026-12-11", 1.0, target_name="Jupiter")
         assert scope["available_slots"] == [
-            {"start_time": "2026-12-05T21:30:00+05:30", "end_time": "2026-12-05T23:00:00+05:30"},
+            {"start_time": "2026-12-11T21:30:00+05:30", "end_time": "2026-12-11T23:00:00+05:30"},
         ]
-        scope = find_available_slots("T05", "2026-12-05", 1.0, target_name="Orion Nebula")
+        scope = find_available_slots("T05", "2026-12-11", 1.0, target_name="Orion Nebula")
         assert scope["available_slots"] == [
-            {"start_time": "2026-12-05T19:00:00+05:30", "end_time": "2026-12-05T20:00:00+05:30"},
+            {"start_time": "2026-12-11T19:00:00+05:30", "end_time": "2026-12-11T20:00:00+05:30"},
         ]
-        assert find_available_slots("T06", "2026-12-05")["code"] == "EQUIPMENT_UNAVAILABLE"
+        assert find_available_slots("T06", "2026-12-11")["code"] == "EQUIPMENT_UNAVAILABLE"
 
 
 def test_seed_replaces_legacy_demo_rows_without_duplicating_existing_booking(app):
@@ -320,7 +320,7 @@ def test_seed_replaces_legacy_demo_rows_without_duplicating_existing_booking(app
                 LEGACY_DEMO_ROWS,
             )
         existing = create_reservation(
-            "T05", "Orion Nebula", "2026-12-05T20:00:00+05:30", "2026-12-05T21:00:00+05:30", "Demo Observer",
+            "T05", "Orion Nebula", "2026-12-11T20:00:00+05:30", "2026-12-11T21:00:00+05:30", "Demo Observer",
         )["reservation"]
         seed_reservations()
         seed_reservations()
