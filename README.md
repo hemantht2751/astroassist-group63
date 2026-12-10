@@ -6,6 +6,8 @@ BITS Pilani AIMLCZG521 Conversational AI, Group 63. AstroAssist is an observatio
 
 Use Python 3.11 or later with Flask, SQLite, and pytest. The demo uses synthetic data. It can run with Gemini or with the local rule-based parser.
 
+### macOS / Linux (and BITS Prayogshala)
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -13,12 +15,32 @@ python -m pip install -r requirements.txt
 python -m flask --app src.app run
 ```
 
-Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db` and upgrades existing reservation tables in place. 
+### Windows (PowerShell)
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m flask --app src.app run
+```
+
+*(If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use Command Prompt below.)*
+
+### Windows (Command Prompt)
+
+```cmd
+py -3 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
+python -m flask --app src.app run
+```
+
+Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db` and upgrades existing reservation tables in place.
 
 ### Enable Gemini
 
 1. Create a key for a free-tier project in [Google AI Studio](https://aistudio.google.com/apikey).
-2. Copy `.env.example` to `.env` if you do not have one. Set `GEMINI_API_KEY` in the private `.env` or in the hosting environment. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`.
+2. Copy `.env.example` to `.env` (`cp .env.example .env` on macOS/Linux, or `copy .env.example .env` on Windows) if you do not have one. Set `GEMINI_API_KEY` in the private `.env` or in the hosting environment. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`.
 3. Restart Flask with the command above. Run a prompt and check for the **Gemini** badge. **Rules** means the local parser handled that turn.
 
 Google lists free standard input and output for this model, with project-specific limits. Use synthetic demo prompts because Google may use free-tier inputs and outputs to improve its products. [Model and pricing](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) · [Project rate limits](https://aistudio.google.com/docs/rate-limits)
@@ -64,10 +86,10 @@ flowchart LR
     Gemini -->|Unavailable or invalid call| Router
     Gemini -->|Validated tool inputs| Handlers[Shared Python handlers]
     Router -->|Parsed intent and fields| Handlers
-    Handlers --> M1[Telescope catalog and equipment rules]
-    Handlers --> M2[Target catalog and visibility rules]
-    Handlers --> M3[Booking drafts and confirmation]
-    Handlers --> M4[Saved reservation management]
+    Handlers --> M1[Kalidindi Geeta Naga Sai Prabha: Telescope catalog and equipment rules]
+    Handlers --> M2[Hemanth Tamarani: Target catalog and visibility rules]
+    Handlers --> M3[Kommineni Greeshma: Booking drafts and confirmation]
+    Handlers --> M4[Santhoshi Guttula: Saved reservation management]
     Handlers -->|Successful read result| Gemini
     M1 --> DB[(SQLite)]
     M2 --> DB
@@ -75,14 +97,14 @@ flowchart LR
     M4 --> DB
 ```
 
-- **M1 scope** covers the Flask endpoint and browser UI plus telescope selection, specifications, search, and equipment and maintenance checks.
-- **M2 scope** covers targets and aliases, visibility, alternative times, slot parsing, and conversation context. Both chat paths reuse the same Python checks and SQLite data.
-- **M3 scope** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking carries requested equipment through the draft, telescope choices, and final SQLite write. The transaction checks equipment, visibility, and overlaps before saving.
-- **M4 scope** covers listing and viewing owned reservations, previewing changes, and confirming cancellation or rescheduling. A move changes the time while preserving the reservation ID, telescope, target, and observer. It reuses the booking checks and excludes its own row from the overlap check inside the write transaction.
+- **Kalidindi Geeta Naga Sai Prabha** covers the Flask endpoint and browser UI foundation plus telescope selection, specifications, search, and equipment and maintenance checks.
+- **Hemanth Tamarani** covers targets and aliases, visibility, alternative times, slot parsing, conversation context, browser chat UI upgrades, and Gemini routing with local fallback. Both chat paths reuse the same Python checks and SQLite data.
+- **Kommineni Greeshma** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking carries requested equipment through the draft, telescope choices, and final SQLite write. The transaction checks equipment, visibility, and overlaps before saving.
+- **Santhoshi Guttula** covers listing and viewing owned reservations, previewing changes, and confirming cancellation or rescheduling. A move changes the time while preserving the reservation ID, telescope, target, and observer. It reuses the booking checks and excludes its own row from the overlap check inside the write transaction.
 
 `POST /api/chat` takes `{"message": "..."}` plus an optional existing `session_id`. Send that ID back with the same cookie on later turns. Responses include `success`, `module`, `status`, `message`, `data`, and `session_id`. Rejections also include an `error_code`. Conversation outcomes use HTTP 200, including clarifications and expected business rejections. Malformed requests, unknown sessions, and database failures use HTTP errors.
 
-With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects a declared tool. Python runs the shared handler and owns booking and reservation responses. For M4, Python reads the reservation ID and proposed time from the user's message, checks ownership, and applies an update only after an explicit confirmation. Gemini can phrase successful telescope and astronomy results. A failed model request falls back to the local rules or the original local reply.
+With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects a declared tool. Python runs the shared handler and owns booking and reservation responses. For saved reservation management (**Santhoshi Guttula**), Python reads the reservation ID and proposed time from the user's message, checks ownership, and applies an update only after an explicit confirmation. Gemini can phrase successful telescope and astronomy results. A failed model request falls back to the local rules or the original local reply.
 
 Chat turn responses include `orchestration` (`gemini` or `rules`). `GET /api/health` reports the last observed Gemini status as `available` or `unavailable`, `untested` before the first model request, or `disabled` without a key. Checking health does not send a model request. A successful Gemini turn can use two API requests.
 
@@ -94,12 +116,14 @@ Inside Python, handlers receive a `ChatRequest` with the server-resolved user, i
 | `check_visibility(target_id, start_utc, end_utc, connection=db)` | Checks continuous visibility across the full requested interval. Both checks return `RuleResult.ok` and a stable error code on failure. |
 | `find_visibility_windows(target_id, Interval(start, end), connection=db)` | Returns the ordered continuous windows inside the search range. Booking can pass each candidate through its shared validator. |
 
-Use timezone-aware datetimes at the service boundary and the caller's SQLite connection for checks inside a booking transaction. M1/M2 windows use `Interval.sql_bounds()` for UTC storage. Reservation rows store ISO timestamps with the IST offset, and booking compares those timestamps by instant. Intervals are half-open, so an observation may end exactly when visibility ends, and a maintenance period may end exactly when an observation starts.
+Use timezone-aware datetimes at the service boundary and the caller's SQLite connection for checks inside a booking transaction. Telescope maintenance and target visibility windows (**Kalidindi Geeta Naga Sai Prabha** / **Hemanth Tamarani**) use `Interval.sql_bounds()` for UTC storage. Reservation rows store ISO timestamps with the IST offset, and booking compares those timestamps by instant. Intervals are half-open, so an observation may end exactly when visibility ends, and a maintenance period may end exactly when an observation starts.
 
 ## Tests and evidence
+
+With the virtual environment activated (macOS, Linux, or Windows):
 
 ```bash
 python -m pytest -q
 ```
 
-The tests use fresh SQLite files, a fixed clock, and the Flask test client. The Gemini tests simulate provider responses without access to the network. For the final Phase I evidence, record actual transcripts and Prayogshala screenshots against the integrated app and include the tested commit, individual contributions, and AI assistance disclosures in the report.
+The tests use fresh SQLite files, a fixed clock, and the Flask test client. The Gemini tests simulate provider responses without access to the network. For the final Phase I evidence, record actual transcripts and Prayogshala screenshots against the integrated app and include the tested commit, individual contributions (`CONTRIBUTIONS.md`), and AI assistance disclosures in the report.
