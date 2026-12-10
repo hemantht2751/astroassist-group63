@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m flask --app src.app run
 ```
 
-Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db` and upgrades existing reservation tables in place. Set `ASTROASSIST_SECRET_KEY` in your private `.env` to keep the browser's signed demo identity valid across Flask restarts. The default key is generated at startup.
+Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db` and upgrades existing reservation tables in place. 
 
 ### Enable Gemini
 
