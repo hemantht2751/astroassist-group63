@@ -26,8 +26,10 @@ while saved_context.booking_slots is active. Any message asking to "book" or "re
 a target or slot (for example, "Book Jupiter" or "Book a slot") MUST call
 book_observation, NEVER check_visibility or lookup_target. When a booking draft is active,
 use find_booking_alternatives if asked for a different telescope for the same interval.
-Use find_available_slots to search open observation windows on a telescope. Use booking_unavailable only to list,
-cancel, or reschedule existing reservations. Use help for unrelated requests.
+Use find_available_slots to search open observation windows on a telescope. For saved reservations, use
+list_reservations, view_reservation, review_cancellation, or review_reschedule. Use review_reschedule for
+new time details while a reschedule is active. Reservation tools only read or prepare changes. The user
+must explicitly confirm changes in chat. Use help for unrelated requests.
 For follow-ups to a search, use the same list function and set new_search to false.
 Set new_search to true when the user starts a standalone search.
 If given a function result, rephrase only the supplied result in brief natural language.
@@ -107,10 +109,28 @@ TOOLS = {
         "Find open observation slots on a telescope for a date and duration.",
         ("date", "duration_minutes", "telescope", "target"),
     ),
-    "booking_unavailable": (
-        "system",
-        "BOOKING_M4",
-        "Handle requests to list, cancel, or reschedule existing reservations.",
+    "list_reservations": (
+        "reservations",
+        "LIST_RESERVATIONS",
+        "List the user's own saved reservations.",
+        (),
+    ),
+    "view_reservation": (
+        "reservations",
+        "VIEW_RESERVATION",
+        "View the user's saved reservation by its ID or selection.",
+        (),
+    ),
+    "review_cancellation": (
+        "reservations",
+        "CANCEL_RESERVATION",
+        "Prepare a cancellation for the user's saved reservation without applying it.",
+        (),
+    ),
+    "review_reschedule": (
+        "reservations",
+        "RESCHEDULE_RESERVATION",
+        "Prepare or revise a new time for the user's saved reservation without applying it.",
         (),
     ),
     "help": (
@@ -252,6 +272,10 @@ class GeminiClient:
         saved = {key: context[key] for key in ("target", "telescope_id", "intent", "awaiting_input") if key in context}
         if context.get("booking_slots"):
             saved["booking_slots"] = context["booking_slots"]
+        if context.get("reservation_change"):
+            saved["reservation_action"] = context["reservation_change"]["intent"]
+        if context.get("selected_reservation_id"):
+            saved["selected_reservation_id"] = context["selected_reservation_id"]
         contents = [
             {
                 "role": "user",

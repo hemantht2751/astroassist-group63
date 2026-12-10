@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS reservations (
     status          TEXT NOT NULL DEFAULT 'CONFIRMED'
                     CHECK (status IN ('CONFIRMED', 'CANCELLED', 'RESCHEDULED')),
     notes           TEXT DEFAULT '',
-    created_at      TEXT NOT NULL
+    created_at      TEXT NOT NULL,
+    owner_id        TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_slot

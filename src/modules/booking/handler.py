@@ -103,6 +103,7 @@ def handle_booking_turn(
     incoming_slots: Dict[str, Any],
     *,
     confirm: bool = False,
+    owner_id: str | None = None,
 ) -> Dict[str, Any]:
     """
     Multi-turn booking handler:
@@ -212,6 +213,7 @@ def handle_booking_turn(
         observer_name=session_slots["observer_name"],
         notes=session_slots.get("notes", ""),
         dry_run=simulate or not confirm,
+        owner_id=owner_id,
     )
 
     if result.get("status") == "SIMULATED" and not simulate:

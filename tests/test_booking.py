@@ -263,8 +263,9 @@ def test_discarding_a_draft_leaves_no_reservation(chat, app):
 
 def test_saved_booking_actions_do_not_start_a_new_draft(chat, app):
     original_count = confirmed_bookings(app)
-    for message in ("Show my bookings", "Cancel my booking", "Reschedule reservation RES-DEMO-001"):
-        assert chat(message)["error_code"] == "FEATURE_UNAVAILABLE"
+    assert chat("Show my bookings")["data"]["reservations"] == []
+    assert chat("Cancel my booking")["error_code"] == "RESERVATION_NOT_FOUND"
+    assert chat("Reschedule reservation RES-DEMO-001")["error_code"] == "RESERVATION_NOT_FOUND"
     assert chat("Confirm booking")["status"] == "NEEDS_INPUT"
     assert chat("Select T03")["data"]["telescope"]["code"] == "T03"
     assert confirmed_bookings(app) == original_count

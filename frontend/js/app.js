@@ -3,6 +3,7 @@ const form = document.querySelector("#chat-form");
 const input = document.querySelector("#chat-message");
 const send = document.querySelector("#chat-send");
 const newChat = document.querySelector("#new-chat");
+const myBookings = document.querySelector("#my-bookings");
 const copyChat = document.querySelector("#copy-chat");
 const starter = document.querySelector("#chat-starter");
 const log = document.querySelector("#chat-log");
@@ -101,8 +102,47 @@ function slotCard(target, slot) {
     return card;
 }
 
+function reservationSummary(reservation) {
+    const period = formatWindow({ start: reservation.start_time, end: reservation.end_time });
+    const status = reservation.status.toLowerCase();
+    return `${reservation.booking_id} · ${reservation.target_name} · ${reservation.telescope_id} · ${period} · ${status}`;
+}
+
+function reservationCard(reservation, action) {
+    const id = reservation.booking_id;
+    const card = element("li", action ? "result-card booking-review" : "result-card");
+    const period = formatWindow({ start: reservation.start_time, end: reservation.end_time });
+    card.append(
+        element("strong", "result-title", reservation.target_name + " · " + reservation.telescope_id),
+        element("p", "result-meta", period),
+        element("p", "catalog-status", id + " · " + reservation.status.toLowerCase()),
+    );
+    if (action || reservation.status === "CONFIRMED") {
+        const actions = element("div", "reservation-actions");
+        if (action) {
+            const confirm = action === "cancel" ? "Confirm cancellation" : "Confirm reschedule";
+            actions.append(promptButton(confirm, confirm), promptButton("Discard change", "Discard reservation change"));
+        } else {
+            actions.append(
+                promptButton("Reschedule", "Reschedule reservation " + id, "Reschedule " + id),
+                promptButton("Cancel", "Cancel reservation " + id, "Cancel " + id),
+            );
+        }
+        card.append(actions);
+    }
+    return card;
+}
+
 function replyContent(result) {
     const data = result.data || {};
+    if (result.module === "reservations") {
+        const reservations = data.reservations || (data.reservation ? [data.reservation] : []);
+        return {
+            message: result.message,
+            cards: reservations.map(reservation => reservationCard(reservation, data.action)),
+            original: [result.message, ...reservations.map(reservationSummary)].join("\n"),
+        };
+    }
     if (result.status === "NEEDS_CONFIRMATION" && data.draft) {
         const review = element("li", "result-card booking-review");
         review.append(
@@ -190,14 +230,14 @@ function showTurn(speaker, message, { label, tone, simulated, orchestration, car
 }
 
 function showReply(result, ok) {
-    const { message, cards } = replyContent(result);
+    const { message, cards, original = result.message } = replyContent(result);
     showTurn("AstroAssist", message, {
         label: ok ? statusLabels[result.status] : "Request failed",
         tone: ok ? result.status.toLowerCase() : "rejected",
         simulated: result.data?.simulated,
         orchestration: orchestrationLabels[result.orchestration],
         cards,
-        original: result.message,
+        original,
     });
 }
 
@@ -237,6 +277,7 @@ async function submitMessage(message) {
     input.value = "";
     send.disabled = true;
     newChat.disabled = true;
+    myBookings.disabled = true;
     feedback.textContent = "Checking…";
     showLoadingBubble();
     try {
@@ -255,6 +296,7 @@ async function submitMessage(message) {
         removeLoadingBubble();
         send.disabled = false;
         newChat.disabled = false;
+        myBookings.disabled = false;
         feedback.textContent = "";
         if (!input.value) input.focus({ preventScroll: true });
     }

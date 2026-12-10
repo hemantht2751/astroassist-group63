@@ -213,14 +213,40 @@ def test_gemini_booking_conflict_stays_in_booking_context(gemini_chat):
     assert len(requests) == 3
 
 
-def test_saved_reservation_management_is_unavailable(gemini_chat):
+def test_gemini_prepares_reservation_changes_and_rules_apply_confirmation(gemini_chat):
     client, responses, requests = gemini_chat
-    responses.append(tool_call("booking_unavailable"))
-    result = client.post("/api/chat", json={"message": "Show my reservations"}).json
-    assert result["orchestration"] == "gemini"
-    assert result["status"] == "REJECTED"
-    assert result["error_code"] == "FEATURE_UNAVAILABLE"
-    assert len(requests) == 1
+    responses.extend((
+        tool_call("book_observation"), tool_call("list_reservations"),
+        tool_call("review_reschedule"), tool_call("review_reschedule"), tool_call("review_cancellation"),
+    ))
+    session_id = None
+
+    def send(message):
+        nonlocal session_id
+        response = client.post("/api/chat", json={"message": message, "session_id": session_id})
+        assert response.status_code == 200
+        result = response.json
+        session_id = result["session_id"]
+        return result
+
+    assert send("Book Jupiter on T03 at 8 PM under Demo Observer")["status"] == "NEEDS_CONFIRMATION"
+    booking_id = send("Confirm booking")["data"]["reservation"]["booking_id"]
+    listed = send("What have I saved?")
+    assert listed["orchestration"] == "gemini"
+    assert [row["booking_id"] for row in listed["data"]["reservations"]] == [booking_id]
+
+    assert send("Can we shift the observation?")["status"] == "NEEDS_INPUT"
+    preview = send("9 PM")
+    assert preview["orchestration"] == "gemini"
+    assert preview["data"]["action"] == "reschedule"
+    assert preview["data"]["proposed"]["start_time"] == "2026-12-05T21:00:00+05:30"
+    moved = send("Confirm reschedule")
+    assert moved["orchestration"] == "rules"
+    assert moved["data"]["reservation"]["booking_id"] == booking_id
+
+    assert send("I'd like to drop that observation")["data"]["action"] == "cancel"
+    assert send("Confirm cancellation")["data"]["reservation"]["status"] == "CANCELLED"
+    assert len(requests) == 5
 
 
 def test_test_mode_ignores_an_inherited_live_key(tmp_path, monkeypatch):

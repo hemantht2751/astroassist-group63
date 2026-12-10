@@ -11,6 +11,7 @@ from src.core.router import register_routes
 from src.modules.astronomy import SCHEMA_PATH as ASTRONOMY_SCHEMA
 from src.modules.astronomy.seed import seed_astronomy
 from src.modules.booking.seed import SCHEMA_PATH as BOOKING_SCHEMA, seed_reservations
+from src.modules.reservations.service import migrate_reservation_ownership
 from src.modules.telescopes import SCHEMA_PATH as TELESCOPE_SCHEMA
 from src.modules.telescopes.seed import seed_maintenance, seed_telescopes
 
@@ -44,6 +45,7 @@ def create_app(test_config=None):
         init_database(TELESCOPE_SCHEMA)
         init_database(ASTRONOMY_SCHEMA)
         init_database(BOOKING_SCHEMA)
+        migrate_reservation_ownership()
         seed_telescopes()
         seed_maintenance()
         seed_astronomy()
