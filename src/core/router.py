@@ -22,6 +22,7 @@ from src.modules.booking.service import (
     find_booking_alternatives,
     list_observable_targets_with_windows,
 )
+from src.modules.reservations import handler as reservations
 from src.modules.telescopes import handler as telescopes
 from src.modules.telescopes.service import catalog
 
@@ -41,10 +42,6 @@ UNKNOWN_TARGET_MESSAGE = "Which demo target? Try Jupiter, Moon, Orion Nebula (M4
 BOOKING_CREATE_RE = re.compile(r"\b(?:book|reserve|simulate|dry[\s-]?run)\b")
 BOOKING_CONFIRM_RE = re.compile(r"(?:yes[, ]+)?confirm(?: (?:the |this |my )?booking)?")
 BOOKING_DISCARD_RE = re.compile(r"(?:discard|cancel) (?:the |this |my )?(?:booking )?draft")
-BOOKING_M4_RE = re.compile(
-    r"\b(?:reschedule|cancel|delete|modify)\b|"
-    r"\b(?:my|list|show|view)\s+(?:my\s+)?(?:bookings?|reservations?)\b|\bres-[a-z0-9-]+\b"
-)
 OTHER_TELESCOPE_RE = re.compile(r"\b(?:other|another|different|alternative)\b.*\btelescopes?\b")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 FIND_SLOTS_RE = re.compile(
@@ -83,8 +80,9 @@ def booking_intent(text, context):
         return "booking", "CONFIRM_BOOKING"
     if BOOKING_DISCARD_RE.fullmatch(command):
         return "booking", "DISCARD_DRAFT"
-    if BOOKING_M4_RE.search(text):
-        return "system", "BOOKING_M4"
+    reservation_intent = reservations.detect_intent(text, context)
+    if reservation_intent:
+        return "reservations", reservation_intent
     if booking_active(context) and OTHER_TELESCOPE_RE.search(text):
         return "booking", "BOOKING_ALTERNATIVES"
     if FIND_SLOTS_RE.search(text):
@@ -374,6 +372,10 @@ def dispatch(connection, text, context, session_id, user_id, now):
         context.clear()
         return ChatResult("system", "COMPLETED", "Conversation reset. What would you like to explore?")
 
+    action = booking_intent(text, context)
+    if action and action[0] == "reservations":
+        return reservations.handle(connection, user_id, action[1], text, context, now)
+
     entities, issues = parse_slot(text, now.date())
     target_ids = find_targets(connection, text)
     instruments = catalog(connection)
@@ -412,6 +414,9 @@ def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
         intent == "HELP" or re.match(r"^(?:what about|how about|try|change)\b", text)
     ):
         module, intent = "booking", "BOOKING"
+
+    if module == "reservations":
+        return reservations.handle(connection, user_id, intent, text, context, now)
 
     duration = arguments.get("duration_minutes")
     slot_text = " ".join((
@@ -510,7 +515,7 @@ def _run_booking_turn(connection, turn, context, now):
         )
 
     if intent == "CONFIRM_BOOKING":
-        return handle_booking_turn(draft if booking_active(context) else {}, {}, confirm=True)
+        return handle_booking_turn(draft if booking_active(context) else {}, {}, confirm=True, owner_id=turn.user_id)
 
     search = intent == "FIND_SLOTS"
     active_draft = booking_active(context)
@@ -553,15 +558,12 @@ def _run_booking_turn(connection, turn, context, now):
 
 def handle_turn(connection, turn, context, now, instruments, module, *, new_search=None):
     intent = turn.intent
-    if intent == "BOOKING_M4":
-        return ChatResult(
-            "system", "REJECTED", "Listing, cancelling, and moving saved reservations are planned for M4.",
-            error_code="FEATURE_UNAVAILABLE",
-        )
     if module == "booking":
         active_draft = booking_active(context)
         res = _run_booking_turn(connection, turn, context, now)
         status = res.get("status", "REJECTED")
+        if intent == "CONFIRM_BOOKING" and status == "COMPLETED":
+            context["selected_reservation_id"] = res["reservation"]["booking_id"]
         if intent == "FIND_SLOTS":
             if not active_draft:
                 context.update(module="booking", intent=intent, awaiting_input=status == "NEEDS_INPUT")
@@ -642,7 +644,7 @@ def register_routes(app, gemini=None):
                 now = now_local()
                 reset = text.strip(" .!?") in RESET_MESSAGES
                 action = booking_intent(text, context)
-                control = action and action[1] in {"CONFIRM_BOOKING", "DISCARD_DRAFT"}
+                control = action and action[1] in {"CONFIRM_BOOKING", "DISCARD_DRAFT", *reservations.CONTROLS.values()}
                 tool = gemini.route(message.strip(), context, conversation.history, now) if gemini and not reset and not control else None
                 with get_db_connection() as connection:
                     if tool is None:
@@ -654,7 +656,7 @@ def register_routes(app, gemini=None):
                     conversation.history.clear()
                 else:
                     conversation.history.append({"user": message.strip(), "assistant": result.message})
-                if tool and result.status == "COMPLETED" and result.module != "booking":
+                if tool and result.status == "COMPLETED" and result.module not in {"booking", "reservations"}:
                     result = replace(result, message=gemini.wording(tool, result))
         except sqlite3.Error:
             app.logger.exception("Chat database error")

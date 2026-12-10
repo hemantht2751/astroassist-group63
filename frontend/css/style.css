@@ -113,6 +113,13 @@ body {
     line-height: 1.15;
 }
 
+.workspace-actions,
+.reservation-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .demo-note {
     display: flex;
     align-items: center;

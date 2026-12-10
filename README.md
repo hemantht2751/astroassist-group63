@@ -1,6 +1,6 @@
 # AstroAssist
 
-BITS Pilani AIMLCZG521 Conversational AI, Group 63. AstroAssist is an observation scheduling assistant for a simulated observatory. This increment covers the telescope catalog, equipment checks, astronomy visibility, and booking through a browser chat.
+BITS Pilani AIMLCZG521 Conversational AI, Group 63. AstroAssist is an observation scheduling assistant for a simulated observatory. The browser chat covers telescope search, equipment checks, visibility, booking, and saved reservation management.
 
 ## Run locally or in BITS Prayogshala
 
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m flask --app src.app run
 ```
 
-Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db`. The optional settings in `.env.example` cover a different database path and a stable Flask signing key. The default key is generated at startup.
+Open http://127.0.0.1:5000. Startup creates and seeds `data/astroassist.db` and upgrades existing reservation tables in place. Set `ASTROASSIST_SECRET_KEY` in your private `.env` to keep the browser's signed demo identity valid across Flask restarts. The default key is generated at startup.
 
 ### Enable Gemini
 
@@ -42,8 +42,12 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | “Book Orion Nebula” → “Select T05” → “8:30 PM” → “Demo Observer” | Uses a one-hour default when you give only a start time. The request conflicts with the seeded T05 reservation from 20:00 to 21:00 IST. |
 | After that conflict, ask “Any other telescope available at the same time?” → “Select T01” → “Confirm booking” | Keeps the target, interval, and observer. Shows bookable alternatives, previews the selected telescope, and saves the reservation after confirmation. Use “Discard draft” to abandon a preview. |
 | “Simulate booking Jupiter on T03 tonight at 9 PM for one hour under Demo Observer” | Checks the proposed booking and returns a simulation result without saving it. |
+| “Book Jupiter on T03 at 8 PM under Demo Observer” → **Confirm booking** → **My bookings** | Saves an owned reservation and shows it with its ID, time, and status. You can open it with “View reservation” followed by the ID. |
+| Click **Reschedule** on that booking → “8:30 PM” → **Confirm reschedule** | Reviews the old and new time, then moves the booking to 8:30–9:30 PM IST with the same ID. |
+| Click **Reschedule** → “11 PM” → “What about 9:30 PM?” | Rejects the slot outside Jupiter’s visibility and keeps the original booking. The follow-up can prepare a new time. |
+| Click **Cancel** → **Confirm cancellation** | Marks the booking as cancelled and frees its time. **Discard change** leaves the booking as it was. |
 
-Use **New chat** to clear the visible conversation and start a fresh session. Use **Copy transcript** to save the conversation text. The browser starts a new conversation on page reload. Server memory lasts for one app process. Flask binds conversation IDs to a signed synthetic user cookie. Confirmed demo reservations persist in SQLite.
+Use **New chat** to start a fresh conversation and **Copy transcript** to save the conversation text. Chat drafts live in Flask memory. Confirmed reservations live in SQLite and follow the signed demo identity in the browser cookie across new conversations. Earlier bookings and seeded reservations have no owner. They still block occupied slots and are excluded from **My bookings**.
 
 ## Architecture and integration
 
@@ -59,20 +63,22 @@ flowchart LR
     Handlers --> M1[Telescope catalog and equipment rules]
     Handlers --> M2[Target catalog and visibility rules]
     Handlers --> M3[Booking drafts and confirmation]
+    Handlers --> M4[Saved reservation management]
     Handlers -->|Successful read result| Gemini
     M1 --> DB[(SQLite)]
     M2 --> DB
     M3 --> DB
+    M4 --> DB
 ```
 
 - **M1 scope** covers the Flask endpoint and browser UI plus telescope selection, specifications, search, and equipment and maintenance checks.
 - **M2 scope** covers targets and aliases, visibility, alternative times, slot parsing, and conversation context. Both chat paths reuse the same Python checks and SQLite data.
 - **M3 scope** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking calls the equipment and visibility services and checks reservation overlaps inside the SQLite write transaction. Reservation rows use the canonical telescope code (for example, `T03`) and target ID (for example, `jupiter`).
-- **M4 scope** covers listing, cancelling, and rescheduling saved reservations. A reschedule can reuse the M3 checks inside its own write transaction and exclude the reservation being moved from its overlap check.
+- **M4 scope** covers listing and viewing owned reservations, previewing changes, and confirming cancellation or rescheduling. A move changes the time while preserving the reservation ID, telescope, target, and observer. It reuses the booking checks and excludes its own row from the overlap check inside the write transaction.
 
 `POST /api/chat` takes `{"message": "..."}` plus an optional existing `session_id`. Send that ID back with the same cookie on later turns. Responses include `success`, `module`, `status`, `message`, `data`, and `session_id`. Rejections also include an `error_code`. Conversation outcomes use HTTP 200, including clarifications and expected business rejections. Malformed requests, unknown sessions, and database failures use HTTP errors.
 
-With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects one declared function with typed arguments. The backend looks up names, validates the requested interval, and runs the shared handler. Gemini can phrase a successful telescope or astronomy result using that tool's response. Python owns booking replies and processes explicit confirmation and discard commands. A failed tool-selection request falls back to the rules for that turn. A failed wording request keeps the original local reply.
+With a key, Gemini receives the current message, demo clock, saved fields, and up to four recent turns. It selects a declared tool. Python runs the shared handler and owns booking and reservation responses. For M4, Python reads the reservation ID and proposed time from the user's message, checks ownership, and applies an update only after an explicit confirmation. Gemini can phrase successful telescope and astronomy results. A failed model request falls back to the local rules or the original local reply.
 
 Chat turn responses include `orchestration` (`gemini` or `rules`). `GET /api/health` reports the last observed Gemini status as `available` or `unavailable`, `untested` before the first model request, or `disabled` without a key. Checking health does not send a model request. A successful Gemini turn can use two API requests.
 
@@ -93,3 +99,8 @@ python -m pytest -q
 ```
 
 The tests use fresh SQLite files, a fixed clock, and the Flask test client. The Gemini tests simulate provider responses without access to the network. For the final Phase I evidence, record actual transcripts and Prayogshala screenshots against the integrated app and include the tested commit, individual contributions, and AI assistance disclosures in the report.
+
+### M3 follow-ups
+
+- The booking draft needs to retain user-requested accessories and pass them into equipment validation and alternative telescope search. The current booking check covers target compatibility and telescope availability.
+- The Moon booking handles `12 am` and an explicit date and time. Giving `tonight` and `12 am` in separate booking turns still needs a fix to retain the observing night across midnight.

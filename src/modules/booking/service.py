@@ -305,7 +305,7 @@ def validate_slot_and_visibility(target_name, start_time, end_time, *, connectio
     return None
 
 
-def _conflicts(conn, telescope_code, start, end):
+def _conflicts(conn, telescope_code, start, end, *, exclude_booking_id=None):
     return [
         dict(row)
         for row in conn.execute(
@@ -314,11 +314,12 @@ def _conflicts(conn, telescope_code, start, end):
             FROM reservations
             WHERE telescope_id COLLATE NOCASE IN (?, ?)
               AND status = 'CONFIRMED'
+              AND booking_id IS NOT ?
               AND julianday(start_time) < julianday(?)
               AND julianday(end_time) > julianday(?)
             ORDER BY julianday(start_time), booking_id
             """,
-            (telescope_code, f"TEL-{telescope_code[1:]}", end.isoformat(), start.isoformat()),
+            (telescope_code, f"TEL-{telescope_code[1:]}", exclude_booking_id, end.isoformat(), start.isoformat()),
         )
     ]
 
@@ -445,6 +446,35 @@ def find_available_slots(telescope_id: str, date_str: str, duration_hours: float
     }
 
 
+def validate_reservation_slot(conn, telescope_id, target_name, start_time, end_time, *, exclude_booking_id=None):
+    """Check a proposed slot using the caller's connection and any held write lock."""
+    issue = validate_slot_and_visibility(target_name, start_time, end_time, connection=conn)
+    if issue:
+        return issue
+    target_id, name = _resolve_target_record(conn, target_name)
+    if target_id is None:
+        return _reject("UNKNOWN_TARGET", "Choose a known demo target.")
+    telescope = _resolve_telescope(conn, telescope_id)
+    if telescope is None:
+        return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.")
+
+    start, end = _parse_iso(start_time), _parse_iso(end_time)
+    code = telescope["code"]
+    equipment = _check_equipment(conn, telescope, _target_category(conn, name), start, end)
+    if not equipment.ok:
+        if equipment.error_code == "INCOMPATIBLE_EQUIPMENT":
+            return _reject("INCOMPATIBLE_TELESCOPE", f"Telescope {code} cannot observe {name}.")
+        return _reject("EQUIPMENT_UNAVAILABLE", f"Telescope {code} is unavailable during that slot.")
+    conflicts = _conflicts(conn, code, start, end, exclude_booking_id=exclude_booking_id)
+    if conflicts:
+        return _reject("SLOT_CONFLICT", f"Telescope {code} already has a conflicting reservation in this slot.",
+                       conflicts=conflicts)
+    return {
+        "telescope_id": code, "target_id": target_id, "target_name": name,
+        "start_time": start.isoformat(), "end_time": end.isoformat(),
+    }
+
+
 def create_reservation(
     telescope_id: str,
     target_name: str,
@@ -453,6 +483,8 @@ def create_reservation(
     observer_name: str,
     notes: str = "",
     dry_run: bool = False,
+    *,
+    owner_id: str | None = None,
 ) -> Dict[str, Any]:
     """Validate a booking and lock the database before checking and inserting a confirmed row."""
     observer_name = str(observer_name or "").strip()
@@ -461,33 +493,15 @@ def create_reservation(
     with get_db_connection() as conn:
         if not dry_run:
             conn.execute("BEGIN IMMEDIATE")
-        issue = validate_slot_and_visibility(target_name, start_time, end_time, connection=conn)
-        if issue:
-            return issue
-        target_id, name = _resolve_target_record(conn, target_name)
-        if target_id is None:
-            return _reject("UNKNOWN_TARGET", "Choose a known demo target.")
-        telescope = _resolve_telescope(conn, telescope_id)
-        if telescope is None:
-            return _reject("UNKNOWN_TELESCOPE", f"Telescope '{telescope_id}' was not found.")
-
-        start, end = _parse_iso(start_time), _parse_iso(end_time)
-        code = telescope["code"]
-        equipment = _check_equipment(conn, telescope, _target_category(conn, name), start, end)
-        if not equipment.ok:
-            if equipment.error_code == "INCOMPATIBLE_EQUIPMENT":
-                return _reject("INCOMPATIBLE_TELESCOPE", f"Telescope {code} cannot observe {name}.")
-            return _reject("EQUIPMENT_UNAVAILABLE", f"Telescope {code} is unavailable during that slot.")
-        conflicts = _conflicts(conn, code, start, end)
-        if conflicts:
-            return _reject("SLOT_CONFLICT", f"Telescope {code} already has a conflicting reservation in this slot.",
-                           conflicts=conflicts)
+        slot = validate_reservation_slot(conn, telescope_id, target_name, start_time, end_time)
+        if slot.get("status") == "REJECTED":
+            return slot
 
         now = _now_ist()
         record = {
+            **slot,
             "booking_id": "SIM-PREVIEW" if dry_run else _generate_booking_id(now),
-            "telescope_id": code, "target_id": target_id, "target_name": name, "observer_name": observer_name,
-            "start_time": start.isoformat(), "end_time": end.isoformat(),
+            "observer_name": observer_name,
             "status": "SIMULATED" if dry_run else "CONFIRMED", "notes": (notes or "").strip(),
             "created_at": now.isoformat(),
         }
@@ -500,13 +514,14 @@ def create_reservation(
         conn.execute(
             """
             INSERT INTO reservations
-            (booking_id, telescope_id, target_id, observer_name, start_time, end_time, status, notes, created_at)
+            (booking_id, telescope_id, target_id, observer_name, start_time, end_time, status, notes, created_at, owner_id)
             VALUES (:booking_id, :telescope_id, :target_id, :observer_name, :start_time, :end_time,
-                    :status, :notes, :created_at)
+                    :status, :notes, :created_at, :owner_id)
             """,
-            record,
+            {**record, "owner_id": owner_id},
         )
     return {
-        "status": "COMPLETED", "message": f"Reservation {record['booking_id']} confirmed for {name} on {code}.",
+        "status": "COMPLETED",
+        "message": f"Reservation {record['booking_id']} confirmed for {record['target_name']} on {record['telescope_id']}.",
         "reservation": record,
     }
