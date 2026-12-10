@@ -20,6 +20,11 @@ DATE_PATTERN = re.compile(
     rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}}\b)?)\b"
 )
 TIME_PATTERN = re.compile(r"\b(?:noon|midnight|\d{1,2}:\d{1,2}(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\.?)\b")
+TIME_RANGE_PATTERN = re.compile(
+    r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|—|until|till)\s*"
+    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
+)
+NON_LOCAL_TIMEZONE = re.compile(r"\b(?:utc|gmt|[epcm][ds]t|cet|cest)\b|[+-]\d{2}:\d{2}\b")
 NUMBER_WORDS = dict(zip(
     ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
      "nine", "ten", "eleven", "twelve"),
@@ -78,7 +83,7 @@ def parse_time(text):
             raise ValueError("Please give a time with AM or PM, or use HH:MM.")
         return None
     if len(matches) == 1:
-        if re.search(r"\b(?:utc|gmt|[epcm][ds]t|cet|cest)\b|[+-]\d{2}:\d{2}\b", text):
+        if NON_LOCAL_TIMEZONE.search(text):
             raise ValueError("Please give the time in the observatory’s local timezone.")
         value = matches.pop().replace(".", "").replace(" ", "")
         if value in {"noon", "midnight"}:
@@ -98,6 +103,37 @@ def parse_time(text):
         except ValueError:
             pass
     raise ValueError("Please give one valid time, such as 9 PM or 21:00.")
+
+
+def find_time_range(text):
+    # Date components such as 12-05 must never be parsed as a time range.
+    without_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text)
+    ranges = list(TIME_RANGE_PATTERN.finditer(without_dates))
+    if len(ranges) == 1 and len(TIME_PATTERN.findall(without_dates)) <= 2:
+        return ranges[0]
+    return None
+
+
+def _range_clock(hour, minute, meridiem):
+    hour = int(hour)
+    if meridiem:
+        if not 1 <= hour <= 12:
+            raise ValueError("Use a valid AM or PM time.")
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    return time(hour, int(minute or 0))
+
+
+def time_range_clocks(match):
+    first, first_minute, first_meridiem, last, last_minute, last_meridiem = match.groups()
+    if not (first_meridiem or last_meridiem or (first_minute and last_minute)):
+        raise ValueError("Give the time range with AM or PM, or use HH:MM.")
+    outside_range = match.string[:match.start()] + " " + match.string[match.end():]
+    if NON_LOCAL_TIMEZONE.search(outside_range):
+        raise ValueError("Please give the time in the observatory’s local timezone.")
+    return (
+        _range_clock(first, first_minute, first_meridiem or last_meridiem),
+        _range_clock(last, last_minute, last_meridiem or first_meridiem),
+    )
 
 
 def parse_duration(text):

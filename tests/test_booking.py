@@ -141,6 +141,86 @@ def test_moon_booking_accepts_midnight_with_or_without_a_date(chat, clock):
     assert draft["end_time"] == "2026-12-06T01:00:00+05:30"
 
 
+def test_booking_remembers_tonight_across_midnight_and_duration_edits(chat):
+    assert chat("Book Moon on T03")["status"] == "NEEDS_INPUT"
+    assert chat("5 Dec")["status"] == "NEEDS_INPUT"
+    assert chat("12 AM")["error_code"] == "PAST_TIME_SLOT"
+    assert chat("Tonight")["status"] == "NEEDS_INPUT"
+    assert "Enter the observer name" in chat("12 AM")["message"]
+    assert "Enter the observer name" in chat("For 30 minutes")["message"]
+
+    draft = chat("Demo Observer")["data"]["draft"]
+    assert draft["start_time"] == "2026-12-06T00:00:00+05:30"
+    assert draft["end_time"] == "2026-12-06T00:30:00+05:30"
+
+
+def test_booking_time_defaults_to_the_targets_next_observing_night(chat):
+    assert chat("Book with T08")["status"] == "NEEDS_INPUT"
+    prompt = chat("Book Crab Pulsar")
+    assert "6 Dec" in prompt["message"]
+
+    assert chat("7pm")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
+    assert chat("6pm")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
+    assert "Enter the observer name" in chat("6:30 pm")["message"]
+
+    draft = chat("Demo Observer")["data"]["draft"]
+    assert draft["telescope_id"] == "T08"
+    assert draft["start_time"] == "2026-12-06T18:30:00+05:30"
+    assert draft["end_time"] == "2026-12-06T19:30:00+05:30"
+
+
+def test_booking_does_not_change_an_explicit_date_to_the_next_observing_night(chat):
+    assert chat("Book Crab Pulsar on T08")["status"] == "NEEDS_INPUT"
+    assert chat("5 Dec")["status"] == "NEEDS_INPUT"
+    assert chat("6:30 PM")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
+    assert "Enter the observer name" in chat("6 Dec at 6:30 PM")["message"]
+
+
+def test_booking_rejects_incompatible_equipment_and_keeps_corrected_requirements(chat, app):
+    original_count = confirmed_bookings(app)
+    rejected = chat("Book Jupiter on T03 at 9 PM with Radio Receiver")
+    assert rejected["error_code"] == "INCOMPATIBLE_EQUIPMENT"
+    assert chat("Confirm booking")["status"] == "NEEDS_INPUT"
+    assert confirmed_bookings(app) == original_count
+
+    options = chat("Use CCD Camera and Barlow Lens instead")
+    assert {item["code"] for item in options["data"]["telescopes"]} == {"T03", "T07"}
+    assert "Enter the observer name" in chat("Select T03")["message"]
+    assert chat("Demo Observer")["data"]["draft"]["equipment"] == ["Barlow Lens", "CCD Camera"]
+
+    with app.app_context(), get_db_connection() as db:
+        db.execute("UPDATE telescopes SET supported_equipment = 'CCD Camera' WHERE id = 3")
+    assert chat("Confirm booking")["error_code"] == "INCOMPATIBLE_EQUIPMENT"
+    assert confirmed_bookings(app) == original_count
+
+
+def test_booking_clarifies_unrecognized_equipment_before_confirmation(chat):
+    result = chat("Book Jupiter on T03 at 9 PM with Quantum Camera under Demo Observer")
+    assert result["status"] == "NEEDS_INPUT"
+    assert "Which equipment" in result["message"]
+    assert chat("Confirm booking")["status"] == "NEEDS_INPUT"
+    corrected = chat("Use CCD Camera instead")
+    assert corrected["status"] == "NEEDS_CONFIRMATION"
+    assert corrected["data"]["draft"]["equipment"] == ["CCD Camera"]
+
+
+def test_booking_filters_alternatives_and_persists_equipment_for_reschedule(chat, app):
+    conflict = chat("Book Orion Nebula on T05 at 8 PM for 30 minutes under Demo Observer with Autoguider")
+    assert conflict["error_code"] == "SLOT_CONFLICT"
+    alternatives = chat("Any other telescope available at the same time?")
+    assert [scope["code"] for scope in alternatives["data"]["telescopes"]] == ["T10"]
+    draft = chat("Select T10")["data"]["draft"]
+    assert draft["equipment"] == ["Autoguider"]
+    assert draft["observer_name"] == "Demo Observer"
+    saved = chat("Confirm booking")["data"]["reservation"]
+    assert chat("Show my bookings")["data"]["reservations"][0]["equipment"] == ["Autoguider"]
+
+    with app.app_context(), get_db_connection() as db:
+        db.execute("UPDATE telescopes SET supported_equipment = 'CCD Camera' WHERE id = 10")
+    assert chat(f"Reschedule {saved['booking_id']} to 7 PM")["error_code"] == "INCOMPATIBLE_EQUIPMENT"
+    assert chat(f"View reservation {saved['booking_id']}")["data"]["reservation"]["start_time"] == saved["start_time"]
+
+
 def test_conflict_recovery_keeps_draft_and_saves_only_after_confirmation(chat, app):
     original_count = confirmed_bookings(app)
     assert chat("Book Orion Nebula")["status"] == "NEEDS_INPUT"

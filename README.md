@@ -39,11 +39,15 @@ The demo clock is **5 Dec 2026 at 18:00 Asia/Kolkata (IST)**. All times in chat 
 | “What is M42?” or “What targets are visible tonight?” | Resolves the Orion Nebula alias or lists the visible demo targets. |
 | “What is PSR B0531+21?” → “Which telescopes can observe Crab Pulsar?” | Resolves the Crab Pulsar alias and shows radio telescopes T02 and T08. |
 | “Can I see Crab Pulsar tomorrow at 7 PM for 90 minutes?” → “When can I see it?” | Rejects a request that crosses the gap in the 6 December visibility windows and suggests 20:00–21:30 IST. |
+| “Book Crab Pulsar on T08” → “6:30 PM” | Uses the target's next observing night, 6 December, and prepares a one-hour slot. An explicit date takes precedence. |
 | “Book Orion Nebula” → “Select T05” → “8:30 PM” → “Demo Observer” | Uses a one-hour default when you give only a start time. The request conflicts with the seeded T05 reservation from 20:00 to 21:00 IST. |
+| “Book Jupiter on T03 at 9 PM with Radio Receiver” → “Use CCD Camera instead” | Rejects the unsupported accessory, then shows compatible telescope choices for the corrected equipment. |
+| “Book Moon on T03” → “Tonight” → “12 AM” | Treats midnight as the start of 6 December and keeps that date in the draft. |
 | After that conflict, ask “Any other telescope available at the same time?” → “Select T01” → “Confirm booking” | Keeps the target, interval, and observer. Shows bookable alternatives, previews the selected telescope, and saves the reservation after confirmation. Use “Discard draft” to abandon a preview. |
 | “Simulate booking Jupiter on T03 tonight at 9 PM for one hour under Demo Observer” | Checks the proposed booking and returns a simulation result without saving it. |
 | “Book Jupiter on T03 at 8 PM under Demo Observer” → **Confirm booking** → **My bookings** | Saves an owned reservation and shows it with its ID, time, and status. You can open it with “View reservation” followed by the ID. |
-| Click **Reschedule** on that booking → “8:30 PM” → **Confirm reschedule** | Reviews the old and new time, then moves the booking to 8:30–9:30 PM IST with the same ID. |
+| Click **Reschedule** → “Show available slots” | Searches the saved reservation's telescope and target using the booked duration. The move stays pending. |
+| Click **Reschedule** on that booking → “8:30 PM” or “8:30 PM–9:30 PM” → **Confirm reschedule** | Reviews the old and new time, then moves the booking to 8:30–9:30 PM IST with the same ID. |
 | Click **Reschedule** → “11 PM” → “What about 9:30 PM?” | Rejects the slot outside Jupiter’s visibility and keeps the original booking. The follow-up can prepare a new time. |
 | Click **Cancel** → **Confirm cancellation** | Marks the booking as cancelled and frees its time. **Discard change** leaves the booking as it was. |
 
@@ -73,7 +77,7 @@ flowchart LR
 
 - **M1 scope** covers the Flask endpoint and browser UI plus telescope selection, specifications, search, and equipment and maintenance checks.
 - **M2 scope** covers targets and aliases, visibility, alternative times, slot parsing, and conversation context. Both chat paths reuse the same Python checks and SQLite data.
-- **M3 scope** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking calls the equipment and visibility services and checks reservation overlaps inside the SQLite write transaction. Reservation rows use the canonical telescope code (for example, `T03`) and target ID (for example, `jupiter`).
+- **M3 scope** covers booking drafts, alternatives for a conflicting slot, dry runs, and confirmed writes. Booking carries requested equipment through the draft, telescope choices, and final SQLite write. The transaction checks equipment, visibility, and overlaps before saving.
 - **M4 scope** covers listing and viewing owned reservations, previewing changes, and confirming cancellation or rescheduling. A move changes the time while preserving the reservation ID, telescope, target, and observer. It reuses the booking checks and excludes its own row from the overlap check inside the write transaction.
 
 `POST /api/chat` takes `{"message": "..."}` plus an optional existing `session_id`. Send that ID back with the same cookie on later turns. Responses include `success`, `module`, `status`, `message`, `data`, and `session_id`. Rejections also include an `error_code`. Conversation outcomes use HTTP 200, including clarifications and expected business rejections. Malformed requests, unknown sessions, and database failures use HTTP errors.
@@ -99,8 +103,3 @@ python -m pytest -q
 ```
 
 The tests use fresh SQLite files, a fixed clock, and the Flask test client. The Gemini tests simulate provider responses without access to the network. For the final Phase I evidence, record actual transcripts and Prayogshala screenshots against the integrated app and include the tested commit, individual contributions, and AI assistance disclosures in the report.
-
-### M3 follow-ups
-
-- The booking draft needs to retain user-requested accessories and pass them into equipment validation and alternative telescope search. The current booking check covers target compatibility and telescope availability.
-- The Moon booking handles `12 am` and an explicit date and time. Giving `tonight` and `12 am` in separate booking turns still needs a fix to retain the observing night across midnight.

@@ -9,7 +9,17 @@ from flask import request, session
 
 from src.core.contracts import ChatRequest, ChatResult
 from src.core.database import get_db_connection
-from src.core.entities import DURATION_PATTERN, TIME_PATTERN, normalize_text, parse_slot
+from src.core.entities import (
+    DATE_PATTERN,
+    DURATION_PATTERN,
+    TIME_PATTERN,
+    TIME_RANGE_PATTERN,
+    extract_entities,
+    find_time_range,
+    normalize_text,
+    parse_slot,
+    time_range_clocks,
+)
 from src.core.llm import FILTER_FIELDS
 from src.core.memory import ConversationMemory
 from src.core.time_slots import now_local
@@ -21,6 +31,7 @@ from src.modules.booking.service import (
     NIGHT_START_HOUR,
     find_booking_alternatives,
     list_observable_targets_with_windows,
+    next_target_observing_night,
 )
 from src.modules.reservations import handler as reservations
 from src.modules.telescopes import handler as telescopes
@@ -43,14 +54,17 @@ BOOKING_CREATE_RE = re.compile(r"\b(?:book|reserve|simulate|dry[\s-]?run)\b")
 BOOKING_CONFIRM_RE = re.compile(r"(?:yes[, ]+)?confirm(?: (?:the |this |my )?booking)?")
 BOOKING_DISCARD_RE = re.compile(r"(?:discard|cancel) (?:the |this |my )?(?:booking )?draft")
 OTHER_TELESCOPE_RE = re.compile(r"\b(?:other|another|different|alternative)\b.*\btelescopes?\b")
-ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 FIND_SLOTS_RE = re.compile(
     r"\b(?:available|open|free)\s+(?:observation\s+)?slots?\b|"
     r"\b(?:find|show|check|what|which)\b.*\bslots?\b"
 )
-TIME_RANGE_RE = re.compile(
-    r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
+TONIGHT_RE = re.compile(r"\btonight\b")
+CLEAR_EQUIPMENT_RE = re.compile(r"\b(?:no|without) (?:extra |additional )?equipment\b")
+EQUIPMENT_UPDATE_RE = re.compile(r"^(?:with|using|use|add)\b")
+EQUIPMENT_CLAUSE_RE = re.compile(
+    r"\b(?:with|using|use|add)\s+(.+?)(?=\s+(?:at|on|for|under|today|tonight|tomorrow|instead)\b|[.!?]|$)"
 )
+EQUIPMENT_KIND_RE = re.compile(r"\b(?:camera|filter|lens|receiver|spectrometer|autoguider|eyepiece|detector|interferometer)\b")
 OBSERVER_RE = re.compile(
     r"\b(?:under|observer(?:\s+name)?(?:\s+is)?|for\s+observer|name\s+is|by)\s+([a-z][a-z .'-]{1,40})\b"
 )
@@ -80,14 +94,22 @@ def booking_intent(text, context):
         return "booking", "CONFIRM_BOOKING"
     if BOOKING_DISCARD_RE.fullmatch(command):
         return "booking", "DISCARD_DRAFT"
+    find_slots = FIND_SLOTS_RE.search(text)
+    if find_slots and reservations.reschedule_active(context):
+        return "reservations", "FIND_RESCHEDULE_SLOTS"
     reservation_intent = reservations.detect_intent(text, context)
     if reservation_intent:
         return "reservations", reservation_intent
     if booking_active(context) and OTHER_TELESCOPE_RE.search(text):
         return "booking", "BOOKING_ALTERNATIVES"
-    if FIND_SLOTS_RE.search(text):
+    if find_slots:
         return "booking", "FIND_SLOTS"
     if BOOKING_CREATE_RE.search(text) or (booking_active(context) and text.startswith("select ")):
+        return "booking", "BOOKING"
+    if booking_active(context) and (
+        DATE_PATTERN.fullmatch(command) or TIME_PATTERN.fullmatch(command.removeprefix("at "))
+        or EQUIPMENT_UPDATE_RE.match(command) or CLEAR_EQUIPMENT_RE.search(command)
+    ):
         return "booking", "BOOKING"
     return None
 
@@ -144,33 +166,11 @@ def advances_slot(previous, intent):
     return previous == intent or {previous, intent} <= slot_intents
 
 
-def _range_clock(hour, minute, meridiem):
-    hour = int(hour)
-    if meridiem:
-        if not 1 <= hour <= 12:
-            raise ValueError("Use a valid AM or PM time.")
-        hour = hour % 12 + (12 if meridiem == "pm" else 0)
-    return time(hour, int(minute or 0))
-
-
-def _booking_time_range(text):
-    # Date components such as 12-05 must never be parsed as a time range.
-    without_dates = ISO_DATE_RE.sub(" ", text)
-    match = TIME_RANGE_RE.search(without_dates)
-    if match and len(TIME_PATTERN.findall(without_dates)) <= 2:
-        return match
-    return None
-
-
 def _extract_time_window(entities, day, time_range, booking_slots, *, night_continues):
     previous_start = booking_slots.get("start_time")
     duration = entities.get("duration_minutes", booking_slots.get("duration_minutes", 60))
     if time_range:
-        first, first_minute, first_meridiem, last, last_minute, last_meridiem = time_range.groups()
-        if not (first_meridiem or last_meridiem or (first_minute and last_minute)):
-            raise ValueError("Give the time range with AM or PM, or use HH:MM.")
-        clock = _range_clock(first, first_minute, first_meridiem or last_meridiem)
-        end_clock = _range_clock(last, last_minute, last_meridiem or first_meridiem)
+        clock, end_clock = time_range_clocks(time_range)
     else:
         clock = entities.get("time")
         if clock is None and previous_start and ({"date", "duration_minutes"} & entities.keys()):
@@ -230,7 +230,7 @@ def _extract_target_for_booking(connection, text, entities, context):
 def _extract_observer_name(raw_message, text, context, booking_slots, *, has_time_update=False):
     obs_match = OBSERVER_RE.search(text)
     if obs_match:
-        candidate = obs_match.group(1).strip(" .,:;")
+        candidate = re.split(r"\b(?:with|using)\b", obs_match.group(1), maxsplit=1)[0].strip(" .,:;")
         words = [w for w in candidate.split() if w not in OBSERVER_STOPWORDS]
         if words:
             return " ".join(words).title()
@@ -274,37 +274,54 @@ def _extract_booking_inputs(connection, turn, context, booking_slots, now, time_
 
     target_name = None if "target" in issues else _extract_target_for_booking(connection, text, entities, context)
     saved_day = booking_slots.get("date")
-    day = entities.get("date") or (date.fromisoformat(saved_day) if saved_day else now.date())
+    explicit_day = entities.get("date")
+    observing_night = bool(TONIGHT_RE.search(text)) if explicit_day else booking_slots.get("observing_night", False)
+    day = explicit_day or (date.fromisoformat(saved_day) if saved_day else now.date())
+    if explicit_day and observing_night:
+        # The shared parser already adjusts a same-turn midnight. Keep the evening anchor here.
+        day = now.date()
     pending_clock = booking_slots.get("pending_clock") if "time" not in issues else None
     pending_range = booking_slots.get("pending_range") if "time" not in issues else None
     if not issues and pending_clock and "time" not in entities:
         entities["time"] = time.fromisoformat(pending_clock)
-    selected_range = time_range or (TIME_RANGE_RE.fullmatch(pending_range) if pending_range else None)
+    selected_range = time_range or (TIME_RANGE_PATTERN.fullmatch(pending_range) if pending_range else None)
+    inferred_night = None
+    if turn.intent == "BOOKING" and not (saved_day or explicit_day or issues) and (selected_range or "time" in entities):
+        inferred_night = next_target_observing_night(connection, target_name or booking_slots.get("target_name"), now)
+        if inferred_night is not None:
+            day = inferred_night
     if issues:
         start_time, end_time, duration = None, None, entities.get("duration_minutes")
     else:
         start_time, end_time, duration = _extract_time_window(
             entities, day, selected_range, booking_slots,
-            night_continues=not saved_day and "date" not in entities and now.hour >= NIGHT_START_HOUR,
+            night_continues=observing_night or inferred_night is not None
+            or (not saved_day and not explicit_day and now.hour >= NIGHT_START_HOUR),
         )
-    observer_name = entities.get("observer_name") or _extract_observer_name(
+    observer_name = _extract_observer_name(
         turn.message,
         text,
         context,
         booking_slots,
-        has_time_update=bool(start_time or end_time or time_range or "time" in entities or "time" in issues),
-    )
+        has_time_update=bool(start_time or end_time or time_range or "time" in entities or "time" in issues
+                             or "equipment" in entities or "equipment" in issues),
+    ) or entities.get("observer_name")
     if observer_name is not None:
         observer_name = str(observer_name).strip(" /")
 
     dry_run = entities.get("dry_run") or re.search(r"\b(?:simulate|simulated|dry[\s-]?run|preview)\b", text)
+    draft_day = start_time[:10] if start_time else None
+    if observing_night or (explicit_day and not start_time):
+        draft_day = day.isoformat()
     incoming = {
         "telescope_id": telescope_id,
         "target_name": target_name,
         "start_time": start_time,
         "end_time": end_time,
-        "date": start_time[:10] if start_time else (day.isoformat() if "date" in entities else None),
+        "date": draft_day,
+        "observing_night": observing_night if explicit_day else None,
         "duration_minutes": duration,
+        "equipment": entities.get("equipment"),
         "pending_clock": entities["time"].isoformat() if issues and "time" in entities and not time_range else None,
         "pending_range": time_range.group() if issues and time_range and "time" not in issues else None,
         "observer_name": observer_name,
@@ -333,15 +350,17 @@ def _format_booking_result(res):
     if "draft" in res:
         draft = res["draft"]
         window = _fmt_ist_window(draft["start_time"], draft["end_time"])
+        equipment = " with " + ", ".join(draft["equipment"]) if draft.get("equipment") else ""
         return (f"Review your booking for {draft['target_name']} on {draft['telescope_id']} "
-                f"({window}) for {draft['observer_name']}. Confirm to save it.")
+                f"({window}) for {draft['observer_name']}{equipment}. Confirm to save it.")
     if status in ("COMPLETED", "SIMULATED") and "reservation" in res:
         r = res["reservation"]
         tag = "Simulated booking preview" if status == "SIMULATED" else f"Booking confirmed ({r['booking_id']})"
         window = _fmt_ist_window(r["start_time"], r["end_time"])
+        equipment = " with " + ", ".join(r["equipment"]) if r.get("equipment") else ""
         return (
             f"{tag}: {r['target_name']} on telescope {r['telescope_id']} "
-            f"({window}) for {r['observer_name']}."
+            f"({window}) for {r['observer_name']}{equipment}."
         )
     if status == "COMPLETED" and "available_slots" in res:
         slots = res["available_slots"]
@@ -383,6 +402,8 @@ def dispatch(connection, text, context, session_id, user_id, now):
     module, intent = detect_intent(text, entities, issues, context, target_ids, telescope_ids)
 
     match_entities(text, intent, target_ids, telescope_ids, entities, issues)
+    if module == "booking":
+        match_booking_equipment(text, instruments, entities, issues)
     turn = ChatRequest(session_id, user_id, intent, text, entities, issues)
     return handle_turn(connection, turn, context, now, instruments, module)
 
@@ -404,12 +425,31 @@ def match_entities(text, intent, target_ids, telescope_ids, entities, issues, *,
         issues["telescope_id"] = "Please choose one telescope by its code or name."
 
 
+def match_booking_equipment(text, instruments, entities, issues, suggested=()):
+    known = telescopes.equipment_names(instruments)
+    known_filter = {"equipment": known}
+    equipment = extract_entities(text, known_filter).get("equipment", [])
+    explicit_suggestions = extract_entities(text, {"equipment": suggested}).get("equipment", [])
+    known_names = {normalize_text(name) for name in known}
+    unknown_equipment = any(normalize_text(name) not in known_names for name in explicit_suggestions)
+    for clause in EQUIPMENT_CLAUSE_RE.findall(text):
+        for segment in re.split(r"\s+and\s+|,\s*", clause):
+            if EQUIPMENT_KIND_RE.search(segment) and not extract_entities(segment, known_filter):
+                unknown_equipment = True
+    if unknown_equipment:
+        issues["equipment"] = telescopes.EQUIPMENT_PROMPT
+    elif equipment or CLEAR_EQUIPMENT_RE.search(text):
+        entities["equipment"] = tuple(equipment)
+
+
 def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
     arguments = tool.arguments
     module, intent = tool.module, tool.intent
     direct = booking_intent(text, context)
     if direct:
         module, intent = direct
+    elif intent == "FIND_SLOTS" and reservations.reschedule_active(context):
+        module, intent = "reservations", "FIND_RESCHEDULE_SLOTS"
     elif booking_active(context) and (
         intent == "HELP" or re.match(r"^(?:what about|how about|try|change)\b", text)
     ):
@@ -428,9 +468,15 @@ def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
         for field in ("date", "time"):
             if field in explicit_entities:
                 entities[field] = explicit_entities[field]
-        if "date" not in explicit_entities and TIME_PATTERN.fullmatch(text.strip(" .!?").removeprefix("at ")):
-            entities.pop("date", None)
+        time_only = TIME_PATTERN.fullmatch(text.strip(" .!?").removeprefix("at "))
+        if time_only:
             entities.pop("duration_minutes", None)
+        # Booking dates need a user-supplied date. A model default can pin an overnight slot to the wrong day.
+        if not DATE_PATTERN.search(text) and (
+            intent == "BOOKING" or time_only or context.get("booking_slots", {}).get("observing_night")
+        ):
+            entities.pop("date", None)
+            issues.pop("date", None)
     issues.update({
         field: issue for field, issue in explicit_issues.items()
         if field == "date" or field not in entities
@@ -479,6 +525,8 @@ def dispatch_tool(connection, text, context, session_id, user_id, now, tool):
 
     match_entities(text, intent, target_ids, telescope_ids, entities, issues,
                    infer_unknown_target="target" not in arguments)
+    if module == "booking":
+        match_booking_equipment(text, instruments, entities, issues, arguments.get("equipment", ()))
     turn = ChatRequest(session_id, user_id, intent, text, entities, issues)
     return handle_turn(connection, turn, context, now, instruments, module,
                        new_search=arguments.get("new_search"))
@@ -512,6 +560,7 @@ def _run_booking_turn(connection, turn, context, now):
             return {"status": "NEEDS_INPUT", "message": "Provide the target and time to check other telescopes."}
         return find_booking_alternatives(
             draft.get("telescope_id"), draft["target_name"], draft["start_time"], draft["end_time"],
+            equipment=draft.get("equipment", ()),
         )
 
     if intent == "CONFIRM_BOOKING":
@@ -525,7 +574,7 @@ def _run_booking_turn(connection, turn, context, now):
             fields = dict(draft)
         else:
             fields = context.get("slot", {}) if context.get("intent") == "FIND_SLOTS" else {}
-    time_range = _booking_time_range(turn.message)
+    time_range = find_time_range(turn.message)
     issues = _booking_input_issues(turn, fields, time_range)
     if "time" in issues or "time" in turn.entities or time_range:
         fields.pop("pending_range", None)
@@ -552,6 +601,7 @@ def _run_booking_turn(connection, turn, context, now):
             context["slot"] = fields
         return handle_find_slots(
             fields.get("telescope_id") or "", day, duration, target_name=fields.get("target_name"),
+            equipment=fields.get("equipment", ()),
         )
     return handle_booking_turn(draft, incoming)
 

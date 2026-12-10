@@ -161,19 +161,24 @@ def test_gemini_starts_booking_draft(gemini_chat):
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("message", ["12 am", "6 Dec 12 am"])
-def test_gemini_booking_uses_the_users_midnight_time(gemini_chat, message):
+@pytest.mark.parametrize("date_prompt, message", [(None, "12 am"), (None, "6 Dec 12 am"), ("tonight", "12 am")])
+def test_gemini_booking_uses_the_users_midnight_time(gemini_chat, date_prompt, message):
     client, responses, _ = gemini_chat
     time_args = {"date": "2026-12-07", "time": "00:00"}
     if message == "12 am":
         time_args["duration_minutes"] = 1
+    responses.append(tool_call("book_observation", {"target": "Moon", "telescope": "T03"}))
+    if date_prompt:
+        responses.append(tool_call("book_observation", {"date": "2026-12-07"}))
     responses.extend((
-        tool_call("book_observation", {"target": "Moon", "telescope": "T03"}),
         tool_call("book_observation", time_args),
         tool_call("book_observation", {"observer_name": "Hemanth/////"}),
     ))
     selection = client.post("/api/chat", json={"message": "Book Moon with T03"}).json
     session_id = selection["session_id"]
+    if date_prompt:
+        date_reply = client.post("/api/chat", json={"message": date_prompt, "session_id": session_id}).json
+        assert "What time" in date_reply["message"]
     time_reply = client.post("/api/chat", json={"message": message, "session_id": session_id}).json
     assert "Enter the observer name" in time_reply["message"]
     preview = client.post("/api/chat", json={"message": "Hemanth/////", "session_id": session_id}).json
@@ -181,6 +186,69 @@ def test_gemini_booking_uses_the_users_midnight_time(gemini_chat, message):
     assert preview["data"]["draft"]["start_time"] == "2026-12-06T00:00:00+05:30"
     assert preview["data"]["draft"]["end_time"] == "2026-12-06T01:00:00+05:30"
     assert preview["data"]["draft"]["observer_name"] == "Hemanth"
+
+
+def test_gemini_moon_booking_recovers_from_noon_without_saving_an_inferred_date(gemini_chat):
+    client, responses, _ = gemini_chat
+    responses.extend((
+        tool_call("list_visible_targets", {"date": "tonight"}),
+        response_with({"text": "Visible in the demo data: Jupiter, Moon, Orion Nebula."}),
+        tool_call("book_observation", {"target": "Moon", "date": "2026-12-05"}),
+        tool_call("book_observation", {"telescope": "T07", "date": "2026-12-05"}),
+        tool_call("book_observation", {"time": "12:00", "date": "2026-12-05"}),
+        tool_call("book_observation", {"time": "00:00", "date": "2026-12-05"}),
+        tool_call("book_observation", {"observer_name": "Demo Observer"}),
+    ))
+    session_id = None
+
+    def send(message):
+        nonlocal session_id
+        result = client.post("/api/chat", json={"message": message, "session_id": session_id}).json
+        session_id = result["session_id"]
+        assert result["orchestration"] == "gemini"
+        return result
+
+    visible = send("What targets are visible tonight?")
+    assert "moon" in {target["id"] for target in visible["data"]["targets"]}
+    assert send("Book Moon")["status"] == "NEEDS_INPUT"
+    assert send("Select T07")["status"] == "NEEDS_INPUT"
+    assert send("12PM")["error_code"] == "PAST_TIME_SLOT"
+
+    midnight = send("12AM")
+    assert midnight["status"] == "NEEDS_INPUT"
+    assert "Enter the observer name" in midnight["message"]
+    draft = send("Demo Observer")["data"]["draft"]
+    assert draft["telescope_id"] == "T07"
+    assert draft["start_time"] == "2026-12-06T00:00:00+05:30"
+    assert draft["end_time"] == "2026-12-06T01:00:00+05:30"
+
+
+def test_gemini_booking_uses_the_next_observing_night_for_an_undated_time(gemini_chat):
+    client, responses, _ = gemini_chat
+    responses.extend((
+        tool_call("book_observation", {"target": "Crab Pulsar", "telescope": "T08", "date": "2026-12-05"}),
+        tool_call("book_observation", {"time": "18:30", "date": "2026-12-05"}),
+        tool_call("book_observation", {"observer_name": "Demo Observer"}),
+    ))
+    booking = client.post("/api/chat", json={"message": "Book Crab Pulsar on T08"}).json
+    assert "6 Dec" in booking["message"]
+    session_id = booking["session_id"]
+    slot = client.post("/api/chat", json={"message": "6:30 PM", "session_id": session_id}).json
+    assert slot["orchestration"] == "gemini"
+    assert "Enter the observer name" in slot["message"]
+    preview = client.post("/api/chat", json={"message": "Demo Observer", "session_id": session_id}).json
+    assert preview["data"]["draft"]["start_time"] == "2026-12-06T18:30:00+05:30"
+
+
+def test_gemini_booking_checks_the_users_equipment(gemini_chat):
+    client, responses, _ = gemini_chat
+    responses.append(tool_call("book_observation", {"equipment": ["CCD Camera"]}))
+    result = client.post("/api/chat", json={
+        "message": "Book Jupiter on T03 at 9 PM with Radio Receiver under Demo Observer",
+    }).json
+    assert result["orchestration"] == "gemini"
+    assert result["error_code"] == "INCOMPATIBLE_EQUIPMENT"
+    assert "Radio Receiver" in result["message"]
 
 
 def test_gemini_booking_conflict_stays_in_booking_context(gemini_chat):
@@ -217,7 +285,9 @@ def test_gemini_prepares_reservation_changes_and_rules_apply_confirmation(gemini
     client, responses, requests = gemini_chat
     responses.extend((
         tool_call("book_observation"), tool_call("list_reservations"),
-        tool_call("review_reschedule"), tool_call("review_reschedule"), tool_call("review_cancellation"),
+        tool_call("review_reschedule"),
+        tool_call("find_available_slots", {"telescope": "T01", "duration_minutes": 180, "target": "Orion Nebula"}),
+        tool_call("review_reschedule"), tool_call("review_cancellation"),
     ))
     session_id = None
 
@@ -236,7 +306,11 @@ def test_gemini_prepares_reservation_changes_and_rules_apply_confirmation(gemini
     assert [row["booking_id"] for row in listed["data"]["reservations"]] == [booking_id]
 
     assert send("Can we shift the observation?")["status"] == "NEEDS_INPUT"
-    preview = send("9 PM")
+    availability = send("Are there any openings?")
+    assert availability["orchestration"] == "gemini"
+    assert availability["data"]["telescope_id"] == "T03"
+    assert "60-minute slots for Jupiter on T03" in availability["message"]
+    preview = send("9 PM - 10 PM")
     assert preview["orchestration"] == "gemini"
     assert preview["data"]["action"] == "reschedule"
     assert preview["data"]["proposed"]["start_time"] == "2026-12-05T21:00:00+05:30"
@@ -246,7 +320,7 @@ def test_gemini_prepares_reservation_changes_and_rules_apply_confirmation(gemini
 
     assert send("I'd like to drop that observation")["data"]["action"] == "cancel"
     assert send("Confirm cancellation")["data"]["reservation"]["status"] == "CANCELLED"
-    assert len(requests) == 5
+    assert len(requests) == 6
 
 
 def test_test_mode_ignores_an_inherited_live_key(tmp_path, monkeypatch):

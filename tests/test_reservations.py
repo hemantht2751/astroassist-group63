@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from src.app import create_app
 from src.core.database import get_db_connection
 from src.modules.booking.seed import SCHEMA_PATH
@@ -86,6 +88,56 @@ def test_reschedule_skips_its_own_overlap_keeps_id_and_applies_only_on_confirmat
     assert retry("Book Jupiter on T03 at 8 PM for 30 minutes under Other Observer")["status"] == "NEEDS_CONFIRMATION"
 
 
+def test_reschedule_accepts_ranges_and_checks_the_full_visibility_window(chat):
+    booking = chat("Book Orion Nebula on T01 at 7 PM under Demo Observer")
+    assert booking["status"] == "NEEDS_CONFIRMATION"
+    booking_id = chat("Confirm booking")["data"]["reservation"]["booking_id"]
+    assert "start time or range" in chat(f"Reschedule reservation {booking_id}")["message"]
+
+    unchanged = chat("7 pm - 8 pm")
+    assert unchanged["status"] == "NEEDS_INPUT"
+    assert "current slot" in unchanged["message"]
+    assert chat("9 pm - 10 pm")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
+    assert chat("Confirm reschedule")["status"] == "NEEDS_INPUT"
+
+    preview = chat("8:00 PM–9:30 PM")
+    assert preview["status"] == "NEEDS_CONFIRMATION"
+    assert preview["data"]["reservation"]["start_time"] == time_at("19:00")
+    assert preview["data"]["proposed"] == {"start_time": time_at("20:00"), "end_time": time_at("21:30")}
+    moved = chat("Confirm reschedule")["data"]["reservation"]
+    assert (moved["booking_id"], moved["start_time"], moved["end_time"]) == (booking_id, time_at("20:00"), time_at("21:30"))
+
+
+def test_reschedule_range_can_cross_midnight(chat):
+    booking = chat("Book Moon on T03 at 11:30 PM under Demo Observer")
+    assert booking["status"] == "NEEDS_CONFIRMATION"
+    booking_id = chat("Confirm booking")["data"]["reservation"]["booking_id"]
+
+    preview = chat(f"Reschedule {booking_id} to 2026-12-05 23:45-01:00")
+    assert preview["status"] == "NEEDS_CONFIRMATION"
+    assert preview["data"]["proposed"] == {
+        "start_time": time_at("23:45"), "end_time": "2026-12-06T01:00:00+05:30",
+    }
+
+
+def test_reschedule_availability_uses_saved_telescope_and_keeps_move_active(chat):
+    booking_id = book(chat, telescope="T01")["booking_id"]
+    assert chat("Book Jupiter")["status"] == "NEEDS_INPUT"
+    assert chat("Select T03")["status"] == "NEEDS_INPUT"
+    assert chat("Show my bookings")["data"]["reservations"][0]["booking_id"] == booking_id
+    assert chat(f"Reschedule reservation {booking_id}")["status"] == "NEEDS_INPUT"
+
+    availability = chat("Show available slots")
+    assert availability["status"] == "COMPLETED"
+    assert availability["data"]["telescope_id"] == "T01"
+    assert availability["data"]["available_slots"] == [{"start_time": time_at("21:00"), "end_time": time_at("23:00")}]
+    assert "60-minute slots for Jupiter on T01" in availability["message"]
+
+    preview = chat("9 PM")["data"]["reservation"]
+    assert (preview["booking_id"], preview["start_time"]) == (booking_id, time_at("20:00"))
+    assert chat("Confirm reschedule")["data"]["reservation"]["start_time"] == time_at("21:00")
+
+
 def test_reschedule_revalidates_at_confirmation_and_preserves_original_slot(app, chat):
     booking_id = book(chat)["booking_id"]
     assert chat(f"Reschedule {booking_id} to 11 PM")["error_code"] == "OUTSIDE_VISIBILITY_WINDOW"
@@ -117,21 +169,27 @@ def test_multiple_bookings_require_a_choice_and_stale_preview_cannot_apply(clien
     assert owner(f"View {first}")["data"]["reservation"]["status"] == "CONFIRMED"
 
 
-def test_legacy_sqlite_schema_is_migrated_without_claiming_existing_rows(tmp_path):
+@pytest.mark.parametrize("has_owner", [False, True], ids=["m3-schema", "m4-schema"])
+def test_legacy_sqlite_schema_is_migrated_without_changing_ownership(tmp_path, has_owner):
     database = tmp_path / "m3.db"
     with sqlite3.connect(database) as db:
-        db.executescript(SCHEMA_PATH.read_text().replace(",\n    owner_id        TEXT", ""))
+        last_field = "equipment" if has_owner else "owner_id"
+        legacy_schema = SCHEMA_PATH.read_text().split(f",\n    {last_field}", 1)[0]
+        db.executescript(legacy_schema + "\n);")
         db.execute(
-            """INSERT INTO reservations VALUES
+            """INSERT INTO reservations (booking_id, telescope_id, target_id, observer_name, start_time,
+                                         end_time, status, notes, created_at) VALUES
                ('RES-LEGACY', 'T03', 'jupiter', 'Demo Observer', ?, ?, 'CONFIRMED', '', ?)""",
             (time_at("20:00"), time_at("21:00"), time_at("18:00")),
         )
+        if has_owner:
+            db.execute("UPDATE reservations SET owner_id = 'demo-owner' WHERE booking_id = 'RES-LEGACY'")
     config = {"TESTING": True, "DATABASE": str(database)}
     create_app(config)
     migrated = create_app(config)
     with migrated.app_context(), get_db_connection() as db:
-        row = db.execute("SELECT owner_id, status FROM reservations WHERE booking_id = 'RES-LEGACY'").fetchone()
-        assert tuple(row) == (None, "CONFIRMED")
+        row = db.execute("SELECT owner_id, status, equipment FROM reservations WHERE booking_id = 'RES-LEGACY'").fetchone()
+        assert tuple(row) == ("demo-owner" if has_owner else None, "CONFIRMED", "[]")
 
     send = conversation(migrated.test_client())
     assert send("Show my bookings")["data"]["reservations"] == []

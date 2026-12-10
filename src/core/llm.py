@@ -21,14 +21,16 @@ NEVER invent, guess, or default a missing target, telescope, date, time, duratio
 observer_name, or filter (for example, do not invent "Astronomer" or "User" as
 observer_name). Keep ambiguous dates or times unresolved.
 Use book_observation to prepare or simulate a booking, or when the user
-replies with a missing booking detail (such as their observer name or a time slot)
+replies with a booking detail (such as their observer name, time slot, or required equipment)
 while saved_context.booking_slots is active. Any message asking to "book" or "reserve"
 a target or slot (for example, "Book Jupiter" or "Book a slot") MUST call
 book_observation, NEVER check_visibility or lookup_target. When a booking draft is active,
 use find_booking_alternatives if asked for a different telescope for the same interval.
 Use find_available_slots to search open observation windows on a telescope. For saved reservations, use
 list_reservations, view_reservation, review_cancellation, or review_reschedule. Use review_reschedule for
-new time details while a reschedule is active. Reservation tools only read or prepare changes. The user
+new time details while a reschedule is active. Use find_available_slots for availability during a reschedule.
+The backend uses the saved reservation's telescope and target, and defaults to its booked duration.
+Reservation tools only read or prepare changes. The user
 must explicitly confirm changes in chat. Use help for unrelated requests.
 For follow-ups to a search, use the same list function and set new_search to false.
 Set new_search to true when the user starts a standalone search.
@@ -95,7 +97,7 @@ TOOLS = {
         "booking",
         "BOOKING",
         "Prepare or continue an observation draft, or simulate its checks without saving.",
-        (*SLOT_FIELDS, "target", "telescope", "observer_name", "dry_run"),
+        (*SLOT_FIELDS, "target", "telescope", "observer_name", "dry_run", "equipment"),
     ),
     "find_booking_alternatives": (
         "booking",
@@ -107,7 +109,7 @@ TOOLS = {
         "booking",
         "FIND_SLOTS",
         "Find open observation slots on a telescope for a date and duration.",
-        ("date", "duration_minutes", "telescope", "target"),
+        ("date", "duration_minutes", "telescope", "target", "equipment"),
     ),
     "list_reservations": (
         "reservations",
