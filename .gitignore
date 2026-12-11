@@ -221,3 +221,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.DS_Store
+
+
+# AstroAssist project-specific exclusions
+
+# Virtual environments
+venv/
+.venv/
+
+# SQLite database files
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# Environment secrets
+.env
+.env.*
+
+# Keep example configuration
+!.env.example
+
+# macOS
+.DS_Store

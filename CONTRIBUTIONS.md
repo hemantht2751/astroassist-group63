@@ -1,0 +1,21 @@
+# Group 63 — Individual Contributions
+
+## Contribution and Microsoft Stream Video Matrix
+
+| Member | Registration No. | Technical Contribution | Video Timestamp | Demonstrated Component | Repository Evidence |
+|---|---|---|---|---|---|
+| **M1 — Kalidindi Geeta Naga Sai Prabha** | 2025AA05888 | Built the Flask app entry point, initial welcome page, `/api/health` route, SQLite setup, 10-telescope synthetic catalog, and foundation test suite. | [00:00-04:05] | App boot and shared catalog; live run of "Show operational optical telescopes", "Show specifications for T03", and "Can it use a Radio Receiver?" | `86b5db4` — `src/app.py`, `src/modules/telescopes/seed.py`, `tests/test_foundation.py` |
+| **M2 — Hemanth Tamarani** | 2025AA05887 | Built target/alias lookup, full-interval & cross-midnight visibility checks, alternate times, chat UI cards (New chat, Copy transcript), Crab Pulsar fixtures, Gemini routing with local fallback, and integration fixes. | [04:06-08:08] | Multi-turn memory and visibility rules; live Jupiter 11 PM rejection -> "When can I see it?" (8-9 PM IST) and Moon 11:45 PM midnight rollover. | `99f5ec6`, `46bc7c7`, `e842451`, `558dc40`, `882e764` — `src/modules/astronomy/service.py`, `src/core/llm.py`, `frontend/js/app.js` |
+| **M3 — Kommineni Greeshma** | 2025AA05823 | Built booking drafts, slot search, seeded conflict detection, alternate telescope lookup, preview, transactional confirmation, booking tests, and UI loading feedback. | [08:09-13:08] | Draft retention and atomic booking; live "Book Orion Nebula" -> T05 -> 8:30 PM -> Demo Observer (blocked) -> alternate T01 -> confirmed ID. | `c52e585`, `6ec2faa`, `a8186f8`, `aea131c` — `src/modules/booking/service.py`, `tests/test_booking.py` |
+| **M4 — Santhoshi Guttula** | 2025AB05026 | Built My bookings view, owner-scoped reservation lookup, reschedule and cancel previews/confirmations, `owner_id` DB migration, and ownership/safe-update tests. | [13:09-18:17] | Cross-session ownership and safe edits; New chat -> My bookings, invalid 10 PM rejection, valid 7:30 PM reschedule, and cancel keeping the same ID. | `174ab7f` — `src/modules/reservations/service.py`, `tests/test_reservations.py` |
+
+## Individual Contribution Declaration
+
+> *We declare that the identified contributions are accurate, code and evaluation evidence are authentic, AI assistance is disclosed, and every member can explain and reproduce their own work.*
+
+| Member | Registration No. | Owned Source Files / Tasks | Commit IDs / Evidence | Signature / Date |
+|---|---|---|---|---|
+| **1. Kalidindi Geeta Naga Sai Prabha** | 2025AA05888 | `src/app.py`, `src/core/database.py`, `src/modules/telescopes/schema.sql`, `src/modules/telescopes/seed.py`, `tests/test_foundation.py` (Flask setup, `/api/health`, SQLite init, 10-telescope catalog, foundation tests) | `86b5db4` | Prabha<br>11-12-2026 |
+| **2. Hemanth Tamarani** | 2025AA05887 | `src/modules/astronomy/service.py`, `src/modules/astronomy/handler.py`, `src/modules/astronomy/seed.py`, `src/core/llm.py`, `src/core/router.py`, `src/core/time_slots.py`, `frontend/js/app.js`, `tests/test_chat.py`, `tests/test_llm.py`, `tests/test_rules.py` (Visibility engine, midnight wrap-around, chat UI, Crab Pulsar fixtures, Gemini fallback, integration fixes) | `99f5ec6`, `46bc7c7`, `e842451`, `558dc40`, `882e764` | Hemanth<br>11-12-2026 |
+| **3. Kommineni Greeshma** | 2025AA05823 | `src/modules/booking/service.py`, `src/modules/booking/handler.py`, `src/modules/booking/schema.sql`, `src/modules/booking/seed.py`, `tests/test_booking.py`, frontend loading indicator (Booking drafts, conflict detection, alternate telescopes, transactional confirmation) | `c52e585`, `6ec2faa`, `a8186f8`, `aea131c` | Greeshma<br>11-12-2026 |
+| **4. Santhoshi Guttula** | 2025AB05026 | `src/modules/reservations/service.py`, `src/modules/reservations/handler.py`, `tests/test_reservations.py`, `owner_id` migration (My bookings, owner-scoped lookup, rescheduling, cancellation, safe-update tests) | `174ab7f` | Santhoshi<br>11-12-2026 |

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AstroAssist | Observation Assistant</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="/static/js/app.js" defer></script>
+</head>
+<body>
+    <header class="header">
+        <div class="header-inner">
+            <div class="brand">
+                <span class="brand-icon" aria-hidden="true">✦</span>
+                <h1>AstroAssist</h1>
+            </div>
+            <span id="backend-status" class="connection-status" role="status">Connecting</span>
+        </div>
+    </header>
+
+    <main class="main-container">
+        <section class="chat-section" aria-labelledby="chat-heading">
+            <div class="workspace-heading">
+                <h2 id="chat-heading">Plan an observation</h2>
+                <div class="workspace-actions">
+                    <button id="my-bookings" class="secondary-button" type="button" data-prompt="Show my bookings">
+                        My bookings
+                    </button>
+                    <button id="new-chat" class="secondary-button" type="button">
+                        <span aria-hidden="true">+</span> New chat
+                    </button>
+                </div>
+            </div>
+            <p class="demo-note">
+                <strong>Simulation</strong>
+                <span>Demo clock · <time datetime="2026-12-11T18:00:00+05:30">11 Dec 2026, 18:00 IST</time></span>
+            </p>
+
+            <div class="chat-panel">
+                <div id="chat-starter" class="chat-starter">
+                    <h3>What would you like to explore?</h3>
+                    <div class="starter-grid">
+                        <button type="button" class="starter-card" data-prompt="Show operational optical telescopes">
+                            <span class="starter-title">Explore telescopes <span aria-hidden="true">↗</span></span>
+                            <span>Find an optical telescope and see what equipment it supports.</span>
+                        </button>
+                        <button type="button" class="starter-card" data-prompt="What targets are visible tonight?">
+                            <span class="starter-title">See what’s visible <span aria-hidden="true">↗</span></span>
+                            <span>Browse tonight’s targets and their local time windows.</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="chat-log" class="chat-log" role="log" aria-label="Conversation" tabindex="0" hidden></div>
+
+                <form id="chat-form">
+                    <label for="chat-message">Message</label>
+                    <div class="chat-input">
+                        <input id="chat-message" name="message" type="text" maxlength="1000" required
+                               autocomplete="off" placeholder="Ask about an observation">
+                        <button id="chat-send" class="primary-button" type="submit">Send</button>
+                    </div>
+                    <div class="chat-toolbar">
+                        <span id="chat-feedback" class="chat-feedback" role="status"></span>
+                        <button id="copy-chat" class="secondary-button" type="button" disabled>Copy transcript</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+    </main>
+
+    <footer>AstroAssist | Group 63</footer>
+</body>
+</html>
